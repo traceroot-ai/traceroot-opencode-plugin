@@ -9,7 +9,10 @@ import { PLUGIN_NAME, PLUGIN_VERSION } from "./version.js";
 export type Transport = (url: string, init: { body: Uint8Array; headers: Record<string, string>; signal: AbortSignal }) => Promise<number>;
 
 export const fetchTransport: Transport = async (url, init) => {
-  const response = await fetch(url, { method: "POST", body: init.body as Uint8Array<ArrayBuffer>, headers: init.headers, signal: init.signal });
+  // A redirect is not followed: its target's answer is not TraceRoot accepting the turn.
+  const response = await fetch(url, {
+    method: "POST", body: init.body as Uint8Array<ArrayBuffer>, headers: init.headers, signal: init.signal, redirect: "manual",
+  });
   // Read the body so the connection is released.
   await response.arrayBuffer().catch(() => undefined);
   return response.status;
@@ -69,6 +72,11 @@ export class Sender {
     private readonly transport: Transport = fetchTransport,
     private readonly limits: SenderLimits = DEFAULT_LIMITS,
     private readonly now: () => number = Date.now,
+    /**
+     * Sending starts once this settles: the previous capture's final sends in this process,
+     * so the complete version of a turn never reaches TraceRoot before its interim version.
+     */
+    private readonly startAfter: Promise<void> = Promise.resolve(),
   ) {}
 
   /** Queues a turn's spans. Returns false when the sender is shutting down or the turn could not be serialized. */
@@ -105,6 +113,7 @@ export class Sender {
   }
 
   private async run(): Promise<void> {
+    await this.startAfter.catch(() => undefined);
     while (this.queue.length > 0 && !this.hardStop.signal.aborted) {
       const job = this.queue[0]!;
       const outcome = await this.attempt(job);
@@ -152,6 +161,10 @@ export class Sender {
       if (isRetryable(status)) {
         this.log.warn(`http:${status}`, `TraceRoot answered HTTP ${status} for trace ${job.traceId}; attempt ${job.attempts}`);
         return "retry";
+      }
+      if (status >= 300 && status < 400) {
+        this.log.warn("redirect", `the TraceRoot host redirected (HTTP ${status}); set the host URL to the address it redirects to. Trace ${job.traceId} was dropped`);
+        return "rejected";
       }
       this.log.warn(`http:${status}`, `TraceRoot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`);
       return "rejected";

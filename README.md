@@ -73,7 +73,7 @@ Plugin options go in the plugin's entry in `opencode.json`:
 }
 ```
 
-Settings apply per directory: one OpenCode service can serve several projects, and each project's `opencode.json` can set its own options. The strictest value wins: a `false` for tracing or content capture in the environment or in that project's options turns it off for that project, and the smallest character limit applies. Tracing needs `true` from the environment or the options, and an API key.
+Settings apply per directory: one OpenCode service can serve several projects, and each project's `opencode.json` can set its own options. The strictest value wins: a `false` for tracing or content capture in the environment or in that project's options turns it off for that project, and the smallest character limit applies. Tracing needs `true` from the environment or the options, and an API key. A session moved to another directory follows that directory's settings from its next turn.
 
 ## What is captured
 
@@ -129,6 +129,7 @@ The plugin keeps no local files.
 - **Nothing shows up in TraceRoot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment the OpenCode service started with, then run `opencode service restart`.
 - **See the plugin's log lines.** Set `TRACEROOT_OPENCODE_DEBUG=true` and run one turn with a private server, which prints plugin output to the terminal: `opencode run --standalone --print-logs "hello"`. Lines start with `[traceroot]` and never contain your key or captured content.
 - **Is the plugin installed?** `opencode plugin list --builtin` lists it as `traceroot`.
+- **A warning says the TraceRoot host redirected.** The plugin does not follow redirects. Set `TRACEROOT_HOST_URL` to the address the host redirects to, for example its `https://` form.
 
 ## Development
 

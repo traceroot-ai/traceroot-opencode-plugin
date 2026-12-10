@@ -4,7 +4,7 @@ import type { Destination } from "../src/config.js";
 import { Sender } from "../src/export.js";
 import type { HostContext, HostEvent } from "../src/host.js";
 import { Logger } from "../src/log.js";
-import { Capture, CaptureState } from "../src/registry.js";
+import { Capture, CaptureState, RESUBSCRIBE_DELAY_MS } from "../src/registry.js";
 import { Events } from "./helpers.js";
 
 // Fake host contexts and a recording sender stand in for OpenCode and TraceRoot here.
@@ -26,7 +26,8 @@ class RecordingSender extends Sender {
 
 /** A host context whose event stream the test feeds by hand. */
 function fakeContext(directory: string, options: Record<string, unknown> = {}) {
-  const subscriptions: Array<{ push: (e: HostEvent) => void; signal: AbortSignal }> = [];
+  type Subscription = { push: (e: HostEvent) => void; end: () => void; ended: boolean; signal: AbortSignal };
+  const subscriptions: Subscription[] = [];
   const context: HostContext = {
     app: { version: "2.5.0" },
     location: { directory },
@@ -35,10 +36,17 @@ function fakeContext(directory: string, options: Record<string, unknown> = {}) {
       subscribe: ({ signal }) => {
         const queue: HostEvent[] = [];
         let wake: (() => void) | undefined;
-        subscriptions.push({ push: (e) => (queue.push(e), wake?.()), signal });
+        const sub: Subscription = {
+          push: (e) => (queue.push(e), wake?.()),
+          // The host closing the stream on its own, without our abort.
+          end: () => ((sub.ended = true), wake?.()),
+          ended: false,
+          signal,
+        };
+        subscriptions.push(sub);
         return {
           async *[Symbol.asyncIterator]() {
-            while (!signal.aborted) {
+            while (!signal.aborted && !sub.ended) {
               if (queue.length === 0) await new Promise<void>((r) => {
                 wake = r;
                 signal.addEventListener("abort", () => r(), { once: true });
@@ -50,7 +58,7 @@ function fakeContext(directory: string, options: Record<string, unknown> = {}) {
       },
     },
   };
-  return { context, subscriptions, live: () => subscriptions.filter((s) => !s.signal.aborted) };
+  return { context, subscriptions, live: () => subscriptions.filter((s) => !s.signal.aborted && !s.ended) };
 }
 
 const env = { TRACE_TO_TRACEROOT: "true", TRACEROOT_API_KEY: "k", TRACEROOT_HOST_URL: "http://localhost:8000" };
@@ -171,5 +179,37 @@ describe("Capture", () => {
     // Without envelope locations, only session.created can say where the session runs.
     for (const ev of e.readTurn("hi")) capture.handle({ ...ev, location: undefined });
     expect(sender.sent).toHaveLength(1);
+  });
+
+  it("applies the new directory's settings to a session moved there", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a", { captureContent: true }).context);
+    capture.register(fakeContext("/b", { captureContent: false }).context);
+    capture.register(fakeContext("/c", { enabled: false }).context);
+    const e = new Events("ses_m", "/a");
+    for (const ev of [e.created(), ...e.readTurn("SENTINEL-1", "m1", "s1")]) capture.handle(ev);
+    capture.handle(e.moved("/b"));
+    for (const ev of e.readTurn("SENTINEL-2", "m2", "s2")) capture.handle(ev);
+    capture.handle(e.moved("/c"));
+    for (const ev of e.readTurn("SENTINEL-3", "m3", "s3")) capture.handle(ev);
+    expect(sender.sent).toHaveLength(2);
+    expect(contentOf(sender.sent[0]!.spans)).toContain("SENTINEL-1");
+    expect(contentOf(sender.sent[1]!.spans)).not.toContain("SENTINEL-2");
+  });
+
+  it("subscribes again when OpenCode ends the event stream on its own", async () => {
+    const sender = new RecordingSender();
+    const lines: string[] = [];
+    const capture = new Capture(env, new Logger((l) => lines.push(l)), sender);
+    const a = fakeContext("/a");
+    capture.register(a.context);
+    a.subscriptions[0]!.end();
+    await new Promise((r) => setTimeout(r, RESUBSCRIBE_DELAY_MS + 50));
+    expect(a.live()).toHaveLength(1);
+    for (const e of new Events("ses_1", "/a").readTurn("hi")) a.live()[0]!.push(e);
+    await tick();
+    expect(sender.sent).toHaveLength(1);
+    expect(lines.join("\n")).toContain("event subscription ended");
   });
 });

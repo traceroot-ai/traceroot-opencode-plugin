@@ -73,6 +73,22 @@ describe("TurnAssembler", () => {
     expect(a.openTurnsEndedAt(43)).toHaveLength(0);
   });
 
+  it("keeps a retried step's first start and its retry count", () => {
+    // A retry before any output starts the same step again under the same id.
+    const e = new Events();
+    const a = new TurnAssembler();
+    a.handle(e.started());
+    const first = e.stepStarted("m");
+    a.handle(first);
+    a.handle(e.retry("m"));
+    a.handle(e.stepStarted("m"));
+    a.handle(e.stepEnded("m"));
+    const step = a.handle(e.succeeded())!.steps.get("m")!;
+    expect(step.startedAt).toBe((first.data as { started: number }).started);
+    expect(step.retries).toBe(1);
+    expect(step.tokens?.input).toBe(3);
+  });
+
   it("ignores events outside an execution and events without a session", () => {
     const e = new Events();
     const a = new TurnAssembler();

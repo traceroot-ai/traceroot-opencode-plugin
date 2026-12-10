@@ -9,11 +9,14 @@ import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from "./turns.js";
 /** Total time cleanup may take, from its start, including the final sends. */
 export const SHUTDOWN_BUDGET_MS = 2_000;
 
+/** Pause before subscribing again after OpenCode ended a directory's event stream. */
+export const RESUBSCRIBE_DELAY_MS = 250;
+
 const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
 
 type Instance = { context: HostContext; key: string };
-type Place = { instances: Set<Instance>; subscriber?: Instance; stop?: AbortController };
+type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController };
 
 export const locationKey = (location: HostLocation): string => `${location.directory}\u0000${location.workspaceID ?? ""}`;
 
@@ -55,15 +58,18 @@ export class Capture {
   private readonly places = new Map<string, Place>();
   private readonly destination: Destination | undefined;
   private live = 0;
-  private finished = false;
+  private flushed?: Promise<void>;
 
   constructor(
     private readonly env: Env,
     readonly log: Logger = new Logger(),
     private readonly sender: Sender = new Sender(log),
     private readonly now: () => number = Date.now,
-    /** Called once the last instance has been cleaned up and the final flush is done. */
-    private readonly onFinished: () => void = () => {},
+    /**
+     * Called when the last instance's cleanup starts, with the promise of its final sends.
+     * The capture is retired then: a plugin set up from that moment on needs a new one.
+     */
+    private readonly onRetired: (flushed: Promise<void>) => void = () => {},
     private readonly state: CaptureState = new CaptureState(),
   ) {
     this.destination = readDestination(env);
@@ -72,7 +78,7 @@ export class Capture {
   register(context: HostContext): Cleanup {
     const key = locationKey(context.location);
     const instance: Instance = { context, key };
-    const place = this.places.get(key) ?? { instances: new Set<Instance>() };
+    const place = this.places.get(key) ?? { key, instances: new Set<Instance>() };
     this.places.set(key, place);
     place.instances.add(instance);
     this.live += 1;
@@ -103,6 +109,11 @@ export class Capture {
     if (this.live === 0) await this.finish(started);
   }
 
+  /** Whether the last instance's cleanup has started; the plugin entry then starts a new capture. */
+  get retired(): boolean {
+    return this.flushed !== undefined;
+  }
+
   /** The settings for a directory, from the options of its live instances. */
   settingsFor(key: string): Settings | undefined {
     const place = this.places.get(key);
@@ -128,13 +139,25 @@ export class Capture {
     place.subscriber = instance;
     place.stop = stop;
     void (async () => {
+      let reason = "closed";
       try {
         for await (const event of instance.context.event.subscribe({ types: SUBSCRIBED_TYPES, signal: stop.signal })) {
           this.handle(event as HostEvent);
         }
       } catch (error) {
-        if (!stop.signal.aborted) this.log.warn("subscribe", `event subscription ended (${error instanceof Error ? error.name : "unknown"})`);
+        reason = error instanceof Error ? error.name : "unknown";
       }
+      if (stop.signal.aborted || place.stop !== stop) return;
+      // OpenCode ended the stream on its own, for example with a stream error, while this
+      // directory still captures. Subscribe again after a pause, so a stream that keeps
+      // failing cannot spin.
+      this.log.warn("subscribe", `event subscription ended (${reason}); subscribing again`);
+      place.subscriber = undefined;
+      place.stop = undefined;
+      const timer = setTimeout(() => {
+        if (!this.retired && this.places.get(place.key) === place) this.refresh(place.key);
+      }, RESUBSCRIBE_DELAY_MS);
+      (timer as { unref?: () => void }).unref?.();
     })();
   }
 
@@ -144,7 +167,7 @@ export class Capture {
     place.stop = undefined;
     // Another live instance of the same directory takes over.
     if (place.instances.size > 0) {
-      const settings = this.settingsFor(locationKeyOf(place));
+      const settings = this.settingsFor(place.key);
       if (settings?.enabled) this.subscribe(place);
     }
   }
@@ -156,10 +179,14 @@ export class Capture {
       if (!event || typeof event.id !== "string" || !this.state.seen.add(event.id)) return;
       const data = event.data as { sessionID?: unknown; location?: HostLocation } | undefined;
       const sessionID = data?.sessionID;
-      // session.created names the session's directory in its data; other events may carry it on the envelope.
-      const location = event.location ?? (event.type === "session.created" ? data?.location : undefined);
-      if (typeof sessionID === "string" && location?.directory && !sessions.has(sessionID)) {
-        if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
+      // A session runs in the directory its latest located event names: session.moved names the
+      // new one in its data, session.created names it there too, and other events may carry it
+      // on the envelope.
+      const location = event.type === "session.moved"
+        ? data?.location
+        : event.location ?? (event.type === "session.created" ? data?.location : undefined);
+      if (typeof sessionID === "string" && location?.directory) {
+        if (!sessions.has(sessionID) && sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
         sessions.set(sessionID, locationKey(location));
       }
       const turn = this.state.turns.handle(event);
@@ -196,20 +223,22 @@ export class Capture {
     this.sender.enqueue(this.destination, traceIdFor(turn.sessionID, turn.key), spans);
   }
 
-  /** Last instance gone: send open executions as they stand and what is queued, within the budget, and stop. */
-  private async finish(started: number): Promise<void> {
-    if (this.finished) return;
-    this.finished = true;
+  /** Last instance gone: retire, then send open executions as they stand and what is queued, within the budget. */
+  private finish(started: number): Promise<void> {
+    if (!this.flushed) {
+      // flush() queues the open executions before its first await, so they are queued
+      // before a capture that replaces this one can see any further events.
+      this.flushed = this.flush(started);
+      this.onRetired(this.flushed);
+    }
+    return this.flushed;
+  }
+
+  private async flush(started: number): Promise<void> {
     for (const place of this.places.values()) this.unsubscribe(place);
     for (const turn of this.state.turns.openTurnsEndedAt(this.now())) this.export(turn);
     this.log.debug(`shutdown started: ${this.sender.pending} trace(s) to send within ${SHUTDOWN_BUDGET_MS} ms`);
     await this.sender.shutdown(started + SHUTDOWN_BUDGET_MS);
     this.log.debug(`shutdown finished after ${this.now() - started} ms; ${this.sender.pending} trace(s) not delivered`);
-    this.onFinished();
   }
-}
-
-function locationKeyOf(place: Place): string {
-  const instance = place.instances.values().next().value as Instance | undefined;
-  return instance?.key ?? "";
 }

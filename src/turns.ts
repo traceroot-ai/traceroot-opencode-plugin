@@ -57,6 +57,7 @@ export type Turn = {
 
 export const SUBSCRIBED_TYPES = [
   "session.created",
+  "session.moved",
   "session.inbox.enqueued",
   "session.inbox.delivered",
   "session.execution.started",
@@ -197,10 +198,18 @@ export class TurnAssembler {
       case "session.step.started": {
         if (!stepId) return undefined;
         const model = asData(data.model);
+        const ref = str(model.id) ? { id: str(model.id)!, providerID: str(model.providerID) ?? "", variant: str(model.variant) } : undefined;
+        const known = turn.steps.get(stepId);
+        if (known) {
+          // A retry before any output starts the same step again: it keeps its first start and retry count.
+          known.model = ref ?? known.model;
+          known.agent = str(data.agent) ?? known.agent;
+          return undefined;
+        }
         turn.steps.set(stepId, {
           id: stepId,
           startedAt: num(data.started) ?? at,
-          model: str(model.id) ? { id: str(model.id)!, providerID: str(model.providerID) ?? "", variant: str(model.variant) } : undefined,
+          model: ref,
           agent: str(data.agent),
           texts: new Map(),
           retries: 0,

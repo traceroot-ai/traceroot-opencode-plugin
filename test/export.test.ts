@@ -122,6 +122,34 @@ describe("Sender", () => {
   });
 });
 
+describe("fetchTransport", () => {
+  it("does not follow a redirect, so a redirect is never counted as delivered", async () => {
+    const { createServer } = await import("node:http");
+    const landing = createServer((_req, res) => res.end("ok"));
+    const origin = createServer((req, res) => {
+      req.resume();
+      res.writeHead(302, { location: `http://127.0.0.1:${(landing.address() as { port: number }).port}/` });
+      res.end();
+    });
+    await Promise.all([landing, origin].map((s) => new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()))));
+    const { fetchTransport } = await import("../src/export.js");
+    const status = await fetchTransport(`http://127.0.0.1:${(origin.address() as { port: number }).port}/api/v1/public/traces`, {
+      body: new Uint8Array([1]), headers: {}, signal: new AbortController().signal,
+    });
+    await Promise.all([landing, origin].map((s) => new Promise((r) => s.close(r))));
+    expect(status).toBe(302);
+  });
+
+  it("names a redirect in the warning", async () => {
+    const { log, lines } = logger();
+    const sender = new Sender(log, async () => 301, fast);
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    await settle();
+    expect(lines.join("\n")).toContain("redirected (HTTP 301)");
+    expect(sender.pending).toBe(0);
+  });
+});
+
 describe("errorClass", () => {
   it("names the error code when there is one", async () => {
     const { errorClass } = await import("../src/export.js");

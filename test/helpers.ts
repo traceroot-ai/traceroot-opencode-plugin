@@ -7,7 +7,7 @@ import type { HostEvent } from "../src/host.js";
 export class Events {
   private n = 0;
   private seq = 0;
-  constructor(readonly sessionID = "ses_test", readonly directory = "/work/a", private clock = 1_800_000_000_000) {}
+  constructor(readonly sessionID = "ses_test", public directory = "/work/a", private clock = 1_800_000_000_000) {}
 
   at(ms: number): this {
     this.clock = ms;
@@ -55,6 +55,17 @@ export class Events {
   }
   stepFailed(msg: string, message = "overloaded") {
     return this.ev("session.step.failed", { assistantMessageID: msg, error: { type: "APIError", message, status: 529 } });
+  }
+  retry(msg: string, attempt = 1) {
+    return this.ev("session.retry.scheduled", { assistantMessageID: msg, attempt, at: this.clock + 500, error: { type: "APIError", message: "overloaded", status: 529 } });
+  }
+  created() {
+    return this.ev("session.created", { location: { directory: this.directory } });
+  }
+  /** session.moved to `directory`; later events carry the new directory. */
+  moved(directory: string) {
+    this.directory = directory;
+    return this.ev("session.moved", { location: { directory }, projectID: "prj_test" }, { located: false });
   }
   text(msg: string, text: string, ordinal = 0) {
     return this.ev("session.text.ended", { assistantMessageID: msg, ordinal, text });
