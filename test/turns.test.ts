@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import { type Turn, TurnAssembler } from "../src/turns.js";
+import { Events } from "./helpers.js";
+
+function run(events: ReturnType<Events["readTurn"]>, assembler = new TurnAssembler()): Turn[] {
+  return events.map((e) => assembler.handle(e)).filter((t): t is Turn => t !== undefined);
+}
+
+describe("TurnAssembler", () => {
+  it("returns one turn per execution with prompt, steps and tools", () => {
+    const e = new Events();
+    const [turn] = run(e.readTurn("read notes.txt"));
+    expect(turn).toBeDefined();
+    expect(turn!.prompts).toEqual(["read notes.txt"]);
+    expect([...turn!.steps.keys()]).toEqual(["msg_a1", "msg_a1b"]);
+    const tool = turn!.tools.get("call_1")!;
+    expect(tool).toMatchObject({ name: "read", stepId: "msg_a1", output: "file contents", input: { filePath: "notes.txt" } });
+    expect(turn!.steps.get("msg_a1b")!.texts.get(0)).toBe("The file says hello.");
+    expect(turn!.terminal?.kind).toBe("succeeded");
+  });
+
+  it("keys a turn by the durable sequence of execution.started", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    const [first] = run(e.readTurn("one", "m1", "s1"), a);
+    const [second] = run(e.readTurn("two", "m2", "s2"), a);
+    expect(first!.key).not.toBe(second!.key);
+    expect(second!.prompts).toEqual(["two"]);
+  });
+
+  it("gives a prompt delivered between executions to the next one", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    a.handle(e.enqueued("q", "queued prompt"));
+    a.handle(e.delivered("q"));
+    a.handle(e.started());
+    const turn = a.handle(e.succeeded());
+    expect(turn!.prompts).toEqual(["queued prompt"]);
+  });
+
+  it("records failure and interruption", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    a.handle(e.started());
+    expect(a.handle(e.failed("ProviderError", "bad model", 404))!.terminal)
+      .toMatchObject({ kind: "failed", error: { type: "ProviderError", message: "bad model", status: 404 } });
+    a.handle(e.started());
+    expect(a.handle(e.interrupted("user"))!.terminal).toMatchObject({ kind: "interrupted", reason: "user", synthesized: false });
+  });
+
+  it("records failed tools and steps", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    for (const ev of [e.started(), e.stepStarted("m"), e.toolInput("m", "c", "read"), e.toolCalled("m", "c", {}),
+      e.toolFailed("m", "c", "File not found: /x"), e.stepFailed("m")]) a.handle(ev);
+    const turn = a.handle(e.succeeded())!;
+    expect(turn.tools.get("c")!.error).toEqual({ type: "ToolError", message: "File not found: /x", status: undefined });
+    expect(turn.steps.get("m")!.error!.status).toBe(529);
+  });
+
+  it("reports open executions as interrupted by shutdown without closing them", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    a.handle(e.started());
+    a.handle(e.stepStarted("m"));
+    const open = a.openTurnsEndedAt(42);
+    expect(open).toHaveLength(1);
+    expect(open[0]!.terminal).toEqual({ kind: "interrupted", at: 42, reason: "shutdown", synthesized: true });
+    a.handle(e.stepEnded("m"));
+    const done = a.handle(e.succeeded())!;
+    expect(done.key).toBe(open[0]!.key);
+    expect(done.terminal?.kind).toBe("succeeded");
+    expect(a.openTurnsEndedAt(43)).toHaveLength(0);
+  });
+
+  it("ignores events outside an execution and events without a session", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    expect(a.handle(e.stepStarted("m"))).toBeUndefined();
+    expect(a.handle({ id: "x", created: 1, type: "session.execution.succeeded", data: {} })).toBeUndefined();
+  });
+});

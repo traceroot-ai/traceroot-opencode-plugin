@@ -1,0 +1,229 @@
+import { type Attributes, type HrTime, SpanKind, SpanStatusCode, TraceFlags } from "@opentelemetry/api";
+import { resourceFromAttributes } from "@opentelemetry/resources";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { Settings } from "./config.js";
+import { spanIdFor, traceIdFor } from "./ids.js";
+import type { HostError, Step, ToolCall, Turn } from "./turns.js";
+import { PLUGIN_NAME, PLUGIN_VERSION } from "./version.js";
+
+export const ROOT_NAME = "OpenCode Turn";
+
+/** What the span builder needs besides the turn: the directory's settings and the host version. */
+export type SpanContextInfo = {
+  settings: Settings;
+  hostVersion: string;
+};
+
+const resource = resourceFromAttributes({ "service.name": "opencode" });
+const scope = { name: PLUGIN_NAME, version: PLUGIN_VERSION };
+
+const hrTime = (ms: number): HrTime => [Math.floor(ms / 1000), Math.round((ms % 1000) * 1e6)];
+
+/** Cuts `text` to `max` characters and reports whether it did. */
+function cut(text: string, max: number): [string, boolean] {
+  if (text.length <= max) return [text, false];
+  return [`${text.slice(0, max)}…[truncated ${text.length - max} chars]`, true];
+}
+
+const asText = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value ?? null));
+
+/**
+ * The status message for a host error. An error message can quote prompts, file
+ * contents or tool output, so it is content: with content capture off only the
+ * error type and HTTP status are sent.
+ */
+export function errorMessage(error: HostError, settings: Settings): string {
+  const head = error.status !== undefined ? `${error.type} (HTTP ${error.status})` : error.type;
+  if (!settings.captureContent || !error.message) return head;
+  return cut(`${head}: ${error.message}`, settings.maxChars)[0];
+}
+
+type Draft = {
+  name: string;
+  spanId: string;
+  parentSpanId?: string;
+  start: number;
+  end: number;
+  attributes: Attributes;
+  error?: string;
+  ok: boolean;
+};
+
+function readable(traceId: string, d: Draft): ReadableSpan {
+  const start = hrTime(d.start);
+  const endMs = Math.max(d.end, d.start);
+  const end = hrTime(endMs);
+  const context = { traceId, spanId: d.spanId, traceFlags: TraceFlags.SAMPLED, isRemote: false };
+  return {
+    name: d.name,
+    kind: SpanKind.INTERNAL,
+    spanContext: () => context,
+    parentSpanContext: d.parentSpanId
+      ? { traceId, spanId: d.parentSpanId, traceFlags: TraceFlags.SAMPLED, isRemote: false }
+      : undefined,
+    startTime: start,
+    endTime: end,
+    status: d.error !== undefined
+      ? { code: SpanStatusCode.ERROR, message: d.error }
+      : { code: d.ok ? SpanStatusCode.OK : SpanStatusCode.UNSET },
+    attributes: d.attributes,
+    links: [],
+    events: [],
+    duration: hrTime(endMs - d.start),
+    ended: true,
+    resource,
+    instrumentationScope: scope,
+    droppedAttributesCount: 0,
+    droppedEventsCount: 0,
+    droppedLinksCount: 0,
+  };
+}
+
+/** Builds the spans for one finished turn: an AGENT root, one LLM span per step and one TOOL span per call. */
+export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
+  const { settings } = info;
+  const terminal = turn.terminal;
+  if (!terminal) return [];
+  const traceId = traceIdFor(turn.sessionID, turn.key);
+  const rootId = spanIdFor(`${turn.sessionID}:${turn.key}:root`);
+  const content = settings.captureContent;
+  let truncated = false;
+  const io = (attrs: Attributes, key: "traceroot.span.input" | "traceroot.span.output", value: unknown): void => {
+    if (!content || value === undefined) return;
+    const [text, wasCut] = cut(asText(value), settings.maxChars);
+    truncated ||= wasCut;
+    attrs[key] = text;
+  };
+  const common = (attrs: Attributes): Attributes => {
+    attrs["traceroot.trace.session_id"] = turn.sessionID;
+    if (settings.environment) attrs["traceroot.environment"] = settings.environment;
+    return attrs;
+  };
+
+  const steps = [...turn.steps.values()].sort((a, b) => a.startedAt - b.startedAt);
+  const toolsByStep = new Map<string, ToolCall[]>();
+  for (const tool of turn.tools.values()) {
+    const list = toolsByStep.get(tool.stepId) ?? [];
+    list.push(tool);
+    toolsByStep.set(tool.stepId, list);
+  }
+
+  const drafts: Draft[] = [];
+  let lastText: string | undefined;
+  let previousResults: Array<{ tool: string; output: string | undefined }> | undefined;
+  let agent: string | undefined;
+
+  for (const [index, step] of steps.entries()) {
+    agent ??= step.agent;
+    const text = stepText(step);
+    if (text) lastText = text;
+    const stepSpanId = spanIdFor(`${turn.sessionID}:step:${step.id}`);
+    drafts.push(llmDraft(step, stepSpanId, rootId, index === 0 ? joinPrompts(turn.prompts) : previousResults, text));
+
+    const tools = (toolsByStep.get(step.id) ?? []).sort((a, b) => a.startedAt - b.startedAt);
+    for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));
+    previousResults = tools.length > 0 ? tools.map((t) => ({ tool: t.name ?? "unknown", output: t.output })) : undefined;
+  }
+
+  function llmDraft(step: Step, spanId: string, parent: string, input: unknown, output: string | undefined): Draft {
+    const attrs = common({ "traceroot.span.type": "LLM" });
+    if (step.model) {
+      attrs["traceroot.llm.model"] = step.model.id;
+      attrs["gen_ai.system"] = step.model.providerID;
+    }
+    const t = step.tokens;
+    if (t) {
+      // OpenCode's input count excludes cache reads and writes, and reasoning is
+      // its own bucket; TraceRoot counts reasoning as part of output.
+      attrs["gen_ai.usage.input_tokens"] = t.input;
+      attrs["gen_ai.usage.output_tokens"] = t.output + t.reasoning;
+      attrs["gen_ai.usage.reasoning_tokens"] = t.reasoning;
+      attrs["gen_ai.usage.cache_read.input_tokens"] = t.cache.read;
+      attrs["gen_ai.usage.cache_creation.input_tokens"] = t.cache.write;
+      attrs["traceroot.llm.usage.input_is_net"] = true;
+    }
+    io(attrs, "traceroot.span.input", input);
+    io(attrs, "traceroot.span.output", output);
+    attrs["traceroot.span.metadata"] = JSON.stringify(prune({
+      finish: step.finish,
+      raw_finish: step.rawFinish,
+      variant: step.model?.variant,
+      agent: step.agent,
+      retries: step.retries || undefined,
+    }));
+    return {
+      name: step.model?.id ?? "model call",
+      spanId,
+      parentSpanId: parent,
+      start: step.startedAt,
+      end: step.endedAt ?? terminal!.at,
+      attributes: attrs,
+      error: step.error ? errorMessage(step.error, settings) : undefined,
+      ok: step.endedAt !== undefined && !step.error,
+    };
+  }
+
+  function toolDraft(tool: ToolCall, parent: string, fallbackEnd: number): Draft {
+    const attrs = common({ "traceroot.span.type": "TOOL" });
+    if (tool.name) attrs["gen_ai.tool.name"] = tool.name;
+    io(attrs, "traceroot.span.input", tool.input);
+    io(attrs, "traceroot.span.output", tool.output);
+    attrs["traceroot.span.metadata"] = JSON.stringify(prune({
+      executed: tool.executed,
+      finished: tool.endedAt !== undefined ? undefined : false,
+    }));
+    return {
+      name: tool.name ?? "tool",
+      spanId: spanIdFor(`${turn.sessionID}:tool:${tool.id}`),
+      parentSpanId: parent,
+      start: tool.startedAt,
+      end: tool.endedAt ?? fallbackEnd,
+      attributes: attrs,
+      error: tool.error ? errorMessage(tool.error, settings) : undefined,
+      ok: tool.endedAt !== undefined && !tool.error,
+    };
+  }
+
+  // The root follows the execution's terminal event only: a tool or step that
+  // failed and was recovered from does not change it.
+  const rootAttrs = common({ "traceroot.span.type": "AGENT" });
+  io(rootAttrs, "traceroot.span.input", joinPrompts(turn.prompts));
+  io(rootAttrs, "traceroot.span.output", lastText);
+  rootAttrs["traceroot.span.metadata"] = JSON.stringify(prune({
+    host: "opencode",
+    host_version: info.hostVersion,
+    plugin_version: PLUGIN_VERSION,
+    agent,
+    terminal: terminal.kind,
+    interrupted_reason: terminal.kind === "interrupted" ? terminal.reason : undefined,
+    end_synthesized: terminal.kind === "interrupted" && terminal.synthesized ? true : undefined,
+    content_captured: content,
+    truncated: truncated || undefined,
+  }));
+  const rootError = terminal.kind === "failed"
+    ? errorMessage(terminal.error, settings)
+    : terminal.kind === "interrupted" ? `interrupted: ${terminal.reason}` : undefined;
+  const root: Draft = {
+    name: ROOT_NAME,
+    spanId: rootId,
+    start: turn.startedAt,
+    end: Math.max(terminal.at, ...drafts.map((d) => d.end)),
+    attributes: rootAttrs,
+    error: rootError,
+    ok: terminal.kind === "succeeded",
+  };
+  return [root, ...drafts].map((d) => readable(traceId, d));
+}
+
+function stepText(step: Step): string | undefined {
+  if (step.texts.size === 0) return undefined;
+  return [...step.texts.entries()].sort(([a], [b]) => a - b).map(([, t]) => t).join("\n");
+}
+
+function joinPrompts(prompts: string[]): string | undefined {
+  return prompts.length > 0 ? prompts.join("\n\n") : undefined;
+}
+
+function prune(o: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+}
