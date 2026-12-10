@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_HOST_URL, flag, ignoredRoutingOptions, readDestination, resolveSettings } from "../src/config.js";
+import { DEFAULT_HOST_URL, flag, ignoredRoutingOptions, readDestination, resolveSettings, strictest } from "../src/config.js";
 
 describe("readDestination", () => {
   it("needs a key, prefers the OpenCode-specific names and trims the host", () => {
@@ -41,6 +41,15 @@ describe("resolveSettings", () => {
   it("prefers the environment's environment label", () => {
     expect(resolveSettings({}, [{ environment: "dev" }], true).environment).toBe("dev");
     expect(resolveSettings({ TRACEROOT_ENVIRONMENT: "ci" }, [{ environment: "dev" }], true).environment).toBe("ci");
+  });
+});
+
+describe("strictest", () => {
+  it("keeps the stricter value of each setting", () => {
+    const base = { enabled: true, captureContent: true, maxChars: 500, environment: "dev", debug: false };
+    expect(strictest(base, { ...base, captureContent: false, maxChars: 900, environment: "prod", debug: true }))
+      .toEqual({ enabled: true, captureContent: false, maxChars: 500, environment: "dev", debug: true });
+    expect(strictest(base, { ...base, enabled: false }).enabled).toBe(false);
   });
 });
 

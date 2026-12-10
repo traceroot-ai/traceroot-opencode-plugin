@@ -243,6 +243,64 @@ describe("Capture", () => {
     expect(contentOf(sender.sent[0]!.spans)).not.toContain("SENTINEL-Y");
   });
 
+  describe("a turn during which its session moves", () => {
+    function run(order: "moved-mid-turn" | "moved-first", target: Record<string, unknown> | undefined) {
+      const sender = new RecordingSender();
+      const capture = new Capture(env, new Logger(() => {}), sender);
+      capture.register(fakeContext("/a", { captureContent: true }).context);
+      if (target) capture.register(fakeContext("/w", target).context);
+      const e = new Events("ses_w", "/a");
+      capture.handle(e.created());
+      const enqueued = e.enqueued("m", "SENTINEL-PROMPT");
+      if (order === "moved-mid-turn") {
+        for (const ev of [enqueued, e.started(), e.delivered("m")]) capture.handle(ev);
+        capture.handle(e.moved("/w"));
+      } else {
+        capture.handle(enqueued);
+        capture.handle(e.started());
+        capture.handle(e.moved("/w"));
+        // OpenCode delivers the move's inbox item with the directory the session left.
+        capture.handle({ ...e.delivered("m"), location: { directory: "/a" } });
+      }
+      for (const ev of [e.stepStarted("s"), e.text("s", "SENTINEL-TEXT"), e.stepEnded("s"), e.succeeded()]) capture.handle(ev);
+      return sender.sent;
+    }
+
+    for (const order of ["moved-mid-turn", "moved-first"] as const) {
+      it(`gets the stricter of the two directories' settings (${order})`, () => {
+        const sent = run(order, { captureContent: false });
+        expect(sent).toHaveLength(1);
+        expect(contentOf(sent[0]!.spans)).not.toMatch(/SENTINEL/);
+      });
+      it(`is not sent when it moves to a directory with tracing off (${order})`, () => {
+        expect(run(order, { enabled: false })).toHaveLength(0);
+      });
+      it(`is not sent when it moves to a directory the plugin does not run in (${order})`, () => {
+        expect(run(order, undefined)).toHaveLength(0);
+      });
+    }
+
+    it("keeps its settings when it stays in one directory", () => {
+      const sent = run("moved-mid-turn", { captureContent: true });
+      expect(contentOf(sent[0]!.spans)).toContain("SENTINEL-TEXT");
+    });
+  });
+
+  it("sends a running turn whose session the directory map has since forgotten", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a").context);
+    const e = new Events("ses_long", "/a");
+    const turn = e.readTurn("hi");
+    const end = turn.pop()!;
+    for (const ev of turn) capture.handle(ev);
+    for (let i = 0; i < 4_200; i++) {
+      capture.handle({ id: `created_${i}`, created: 1, type: "session.created", data: { sessionID: `ses_${i}`, location: { directory: "/a" } } });
+    }
+    capture.handle(end);
+    expect(sender.sent).toHaveLength(1);
+  });
+
   it("subscribes again at once when OpenCode ends the event stream, and paces repeats", async () => {
     const sender = new RecordingSender();
     const lines: string[] = [];

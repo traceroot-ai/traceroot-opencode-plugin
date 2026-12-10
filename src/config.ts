@@ -53,6 +53,17 @@ export function readDestination(env: Env): Destination | undefined {
   return { hostUrl, apiKey };
 }
 
+/** The stricter value of each setting, for a turn that runs in two directories. */
+export function strictest(a: Settings, b: Settings): Settings {
+  return {
+    enabled: a.enabled && b.enabled,
+    captureContent: a.captureContent && b.captureContent,
+    maxChars: Math.min(a.maxChars, b.maxChars),
+    environment: a.environment ?? b.environment,
+    debug: a.debug || b.debug,
+  };
+}
+
 /** Plugin option names that were ignored because only the environment may set them. */
 export function ignoredRoutingOptions(options: Readonly<Record<string, unknown>>): string[] {
   return ROUTING_OPTIONS.filter((key) => options[key] !== undefined);

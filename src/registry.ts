@@ -1,4 +1,4 @@
-import { type Destination, type Env, ignoredRoutingOptions, readDestination, resolveSettings, type Settings } from "./config.js";
+import { type Destination, type Env, ignoredRoutingOptions, readDestination, resolveSettings, type Settings, strictest } from "./config.js";
 import { Sender } from "./export.js";
 import type { Cleanup, HostContext, HostEvent, HostLocation } from "./host.js";
 import { traceIdFor } from "./ids.js";
@@ -20,6 +20,8 @@ const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
 
 type Instance = { context: HostContext; key: string };
+/** A running turn's settings and the directories they were taken from. */
+type TurnSettings = { settings: Settings; keys: Set<string> };
 type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController; endedAt?: number };
 
 export const locationKey = (location: HostLocation): string => `${location.directory}\u0000${location.workspaceID ?? ""}`;
@@ -45,8 +47,8 @@ class BoundedSet {
 export class CaptureState {
   /** The directory of each session, by session id. */
   readonly sessions = new Map<string, string>();
-  /** The settings of each running execution, by session id, fixed at its first event from the session's own run. */
-  readonly snapshots = new Map<string, Settings>();
+  /** The settings of each running execution, by session id (see Capture.fixSettings). */
+  readonly snapshots = new Map<string, TurnSettings>();
   readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   readonly turns = new TurnAssembler();
 }
@@ -193,26 +195,21 @@ export class Capture {
       const location = event.type === "session.moved"
         ? data?.location
         : event.location ?? (event.type === "session.created" ? data?.location : undefined);
+      const ownRun = typeof sessionID === "string" && location?.directory !== undefined && event.type !== "session.inbox.enqueued";
       if (typeof sessionID === "string" && location?.directory) {
         const known = sessions.has(sessionID);
-        if (!known || event.type !== "session.inbox.enqueued") {
+        if (!known || ownRun) {
           if (!known && sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
+          // Re-inserted, so the sessions seen most recently are forgotten last.
+          sessions.delete(sessionID);
           sessions.set(sessionID, locationKey(location));
         }
       }
       const turn = this.state.turns.handle(event);
       if (typeof sessionID === "string") {
         if (event.type === "session.execution.started") snapshots.delete(sessionID);
-        else if (event.location?.directory && event.type !== "session.inbox.enqueued" && event.type !== "session.moved"
-          && !snapshots.has(sessionID) && this.state.turns.isOpen(sessionID)) {
-          // A turn's settings are fixed by its first event from the session's own run, which names
-          // the directory it runs in: execution.started names none, and an enqueued inbox item can
-          // name another run's directory.
-          const settings = this.settingsFor(locationKey(event.location));
-          if (settings) {
-            if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
-            snapshots.set(sessionID, settings);
-          }
+        else if (ownRun && location && this.state.turns.isOpen(sessionID)) {
+          this.fixSettings(sessionID, locationKey(location), event.type === "session.moved");
         }
       }
       if (turn) this.export(turn);
@@ -221,11 +218,35 @@ export class Capture {
     }
   }
 
+  /**
+   * Fixes a running turn's settings from the directories it runs in. The first is named by the
+   * turn's first event from the session's own run (execution.started names none, and an enqueued
+   * inbox item can name another run's directory). If the session moves while the turn runs, the
+   * turn gets the strictest of every directory it ran in; moving where the plugin does not run
+   * turns it off. A settings change within one directory applies from the next turn.
+   */
+  private fixSettings(sessionID: string, key: string, moved: boolean): void {
+    const { snapshots } = this.state;
+    const current = snapshots.get(sessionID);
+    if (current?.keys.has(key)) return;
+    let settings = this.settingsFor(key);
+    if (!settings) {
+      // No live instance there right now: a move there stops the turn; otherwise a later event decides.
+      if (!moved) return;
+      settings = { ...(current?.settings ?? resolveSettings(this.env, [], false)), enabled: false };
+    }
+    if (!current && snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
+    snapshots.set(sessionID, {
+      settings: current ? strictest(current.settings, settings) : settings,
+      keys: new Set([...(current?.keys ?? []), key]),
+    });
+  }
+
   private export(turn: Turn): void {
     const key = this.state.sessions.get(turn.sessionID);
-    const settings = this.state.snapshots.get(turn.sessionID) ?? (key ? this.settingsFor(key) : undefined);
+    const settings = this.state.snapshots.get(turn.sessionID)?.settings ?? (key ? this.settingsFor(key) : undefined);
     if (turn.terminal?.kind !== "interrupted" || !turn.terminal.synthesized) this.state.snapshots.delete(turn.sessionID);
-    if (!settings || !key) {
+    if (!settings) {
       this.log.debug(`turn in session ${turn.sessionID} not captured: its directory is unknown`);
       return;
     }
@@ -233,7 +254,7 @@ export class Capture {
       this.log.debug(`turn in session ${turn.sessionID} not captured: tracing is off for its directory`);
       return;
     }
-    const place = this.places.get(key);
+    const place = key ? this.places.get(key) : undefined;
     const hostVersion = place?.subscriber?.context.app.version ?? [...(place?.instances ?? [])][0]?.context.app.version ?? "unknown";
     const spans = buildSpans(turn, { settings, hostVersion });
     this.sender.enqueue(this.destination, traceIdFor(turn.sessionID, turn.key), spans);
