@@ -159,6 +159,7 @@ describe("Capture", () => {
     await cleanup();
     expect(first.sent).toHaveLength(1);
     expect(first.sent[0]!.spans[0]!.status.message).toBe("interrupted: shutdown");
+    expect(JSON.parse(String(first.sent[0]!.spans[0]!.attributes["traceroot.span.metadata"])).host_version).toBe("2.5.0");
 
     const second = new RecordingSender();
     const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
@@ -168,6 +169,59 @@ describe("Capture", () => {
     expect(second.sent[0]!.traceId).toBe(first.sent[0]!.traceId);
     expect(second.sent[0]!.spans[0]!.status.message).toBeUndefined();
     expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("hello");
+  });
+
+  it("sends a turn that ends while the last cleanup is still sending once the plugin is set up again", async () => {
+    // OpenCode keeps publishing during a reload's cleanup and sets the plugin up again only after it returns.
+    const state = new CaptureState();
+    let release = () => {};
+    class HeldSender extends RecordingSender {
+      override async shutdown(): Promise<void> {
+        this.shutdownCalls += 1;
+        await new Promise<void>((r) => (release = r));
+      }
+    }
+    const first = new HeldSender();
+    const before = new Capture(env, new Logger(() => {}), first, Date.now, () => {}, state);
+    const a = fakeContext("/a");
+    const clean = before.register(a.context);
+    const e = new Events("ses_gap", "/a");
+    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a.live()[0]!.push(ev);
+    await tick();
+    const cleaning = clean();
+    await tick();
+    expect(a.live()).toHaveLength(1);
+    for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) a.live()[0]!.push(ev);
+    await tick();
+    expect(first.sent).toHaveLength(1);
+    release();
+    await cleaning;
+    expect(a.live()).toHaveLength(0);
+
+    const second = new RecordingSender();
+    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
+    const cleanAfter = after.register(fakeContext("/a").context);
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]!.traceId).toBe(first.sent[0]!.traceId);
+    expect(second.sent[0]!.spans[0]!.status.message).toBeUndefined();
+    expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
+    await cleanAfter();
+    expect(second.sent).toHaveLength(1);
+  });
+
+  it("does not send an open turn again at a later cleanup when nothing happened since", async () => {
+    const state = new CaptureState();
+    const one = new RecordingSender();
+    const c1 = new Capture(env, new Logger(() => {}), one, Date.now, () => {}, state);
+    const clean1 = c1.register(fakeContext("/a").context);
+    const e = new Events("ses_idle", "/a");
+    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) c1.handle(ev);
+    await clean1();
+    const two = new RecordingSender();
+    const c2 = new Capture(env, new Logger(() => {}), two, Date.now, () => {}, state);
+    await c2.register(fakeContext("/a").context)();
+    expect(one.sent).toHaveLength(1);
+    expect(two.sent).toHaveLength(0);
   });
 
   it("learns a session's directory from session.created", () => {

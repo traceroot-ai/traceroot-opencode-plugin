@@ -18,13 +18,10 @@ const RESUBSCRIBE_WINDOW_MS = 1_000;
 
 const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
+const MAX_LATE_TURNS = 64;
 
 type Instance = { context: HostContext; key: string };
-/**
- * A running turn's settings, merged (strictest wins) from each directory it has run in where
- * the plugin was running, and the directories it ran in where the plugin was not running yet.
- */
-type TurnSettings = { settings?: Settings; settled: Set<string>; pending: Set<string> };
+type TurnSettings = NonNullable<Turn["directories"]>;
 type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController; endedAt?: number };
 
 export const locationKey = (location: HostLocation): string => `${location.directory}\u0000${location.workspaceID ?? ""}`;
@@ -50,10 +47,12 @@ class BoundedSet {
 export class CaptureState {
   /** The directory of each session, by session id. */
   readonly sessions = new Map<string, string>();
-  /** The settings of each running execution, by session id (see Capture.noteDirectory). */
-  readonly snapshots = new Map<string, TurnSettings>();
   readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   readonly turns = new TurnAssembler();
+  /** Turns that ended while a capture was sending its last requests; the next capture sends them. */
+  readonly late: Turn[] = [];
+  /** The OpenCode version, from the last plugin instance set up. */
+  hostVersion?: string;
 }
 
 /**
@@ -91,12 +90,14 @@ export class Capture {
     this.places.set(key, place);
     place.instances.add(instance);
     this.live += 1;
+    this.state.hostVersion = context.app.version;
     const ignored = ignoredRoutingOptions(context.options ?? {});
     if (ignored.length > 0) {
       this.log.warn("routing-options", `ignored plugin option(s) ${ignored.join(", ")}: the TraceRoot key and host are read only from the environment`);
     }
     this.refresh(key);
     this.log.debug(`plugin set up for ${context.location.directory} (${place.instances.size} live here, ${this.live} in this process)`);
+    this.sendLate();
     let cleaned = false;
     return async () => {
       if (cleaned) return;
@@ -107,20 +108,18 @@ export class Capture {
 
   private async unregister(instance: Instance): Promise<void> {
     const started = this.now();
+    this.live -= 1;
     const place = this.places.get(instance.key);
     if (place) {
       place.instances.delete(instance);
-      if (place.subscriber === instance) this.unsubscribe(place);
-      if (place.instances.size === 0) this.places.delete(instance.key);
-      else this.refresh(instance.key);
+      // The last instance keeps its subscription until its final sends are done (see flush).
+      if (this.live > 0) {
+        if (place.subscriber === instance) this.unsubscribe(place);
+        if (place.instances.size === 0) this.places.delete(instance.key);
+        else this.refresh(instance.key); // another live instance here takes over the subscription
+      }
     }
-    this.live -= 1;
     if (this.live === 0) await this.finish(started);
-  }
-
-  /** Whether the last instance's cleanup has started; the plugin entry then starts a new capture. */
-  get retired(): boolean {
-    return this.flushed !== undefined;
   }
 
   /** The settings for a directory, from the options of its live instances. */
@@ -167,7 +166,8 @@ export class Capture {
       place.subscriber = undefined;
       place.stop = undefined;
       const timer = setTimeout(() => {
-        if (!this.retired && this.places.get(place.key) === place) this.refresh(place.key);
+        // Not when the place is gone, and not while the capture is closing (no live instance there).
+        if (this.places.get(place.key) === place) this.refresh(place.key);
       }, repeated ? RESUBSCRIBE_DELAY_MS : 0);
       (timer as { unref?: () => void }).unref?.();
     })();
@@ -177,17 +177,12 @@ export class Capture {
     place.stop?.abort();
     place.subscriber = undefined;
     place.stop = undefined;
-    // Another live instance of the same directory takes over.
-    if (place.instances.size > 0) {
-      const settings = this.settingsFor(place.key);
-      if (settings?.enabled) this.subscribe(place);
-    }
   }
 
   /** Handles one host event. Never throws: tracing must not disturb the host. */
   handle(event: HostEvent): void {
     try {
-      const { sessions, snapshots } = this.state;
+      const { sessions } = this.state;
       if (!event || typeof event.id !== "string" || !this.state.seen.add(event.id)) return;
       const data = event.data as { sessionID?: unknown; location?: HostLocation } | undefined;
       const sessionID = data?.sessionID;
@@ -199,21 +194,25 @@ export class Capture {
         ? data?.location
         : event.location ?? (event.type === "session.created" ? data?.location : undefined);
       const ownRun = typeof sessionID === "string" && location?.directory !== undefined && event.type !== "session.inbox.enqueued";
-      if (typeof sessionID === "string" && location?.directory) {
-        const known = sessions.has(sessionID);
-        if (!known || ownRun) {
-          if (!known && sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
-          // Re-inserted, so the sessions seen most recently are forgotten last.
-          sessions.delete(sessionID);
-          sessions.set(sessionID, locationKey(location));
-        }
+      if (typeof sessionID === "string" && location?.directory && (ownRun || !sessions.has(sessionID))) {
+        // Re-inserted, so the sessions seen most recently are forgotten last.
+        sessions.delete(sessionID);
+        if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
+        sessions.set(sessionID, locationKey(location));
       }
       const turn = this.state.turns.handle(event);
-      if (typeof sessionID === "string") {
-        if (event.type === "session.execution.started") snapshots.delete(sessionID);
-        else if (ownRun && location && this.state.turns.isOpen(sessionID)) this.noteDirectory(sessionID, locationKey(location));
+      const open = typeof sessionID === "string" ? this.state.turns.openTurn(sessionID) : undefined;
+      if (ownRun && location && open) this.noteDirectory(open, locationKey(location));
+      if (!turn) return;
+      if (!this.flushed) {
+        this.export(turn);
+      } else {
+        // This capture is sending its last requests. OpenCode sets the plugin up again only after
+        // that, so the next capture sends this turn, after this capture's interim version of it.
+        if (this.state.late.length >= MAX_LATE_TURNS) this.state.late.shift();
+        this.state.late.push(turn);
+        this.log.debug(`turn in session ${turn.sessionID} ended during shutdown; it is sent if the plugin is set up again`);
       }
-      if (turn) this.export(turn);
     } catch (error) {
       this.log.warn("handle", `could not handle an OpenCode event (${error instanceof Error ? error.name : "unknown"})`);
     }
@@ -226,16 +225,9 @@ export class Capture {
    * the plugin up in a session's new directory after the move), and the turn gets the strictest
    * of them. A settings change within one directory therefore applies from the next turn.
    */
-  private noteDirectory(sessionID: string, key: string): void {
-    const { snapshots } = this.state;
-    let entry = snapshots.get(sessionID);
-    if (entry?.settled.has(key)) return;
-    if (!entry) {
-      if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
-      entry = { settled: new Set(), pending: new Set() };
-      snapshots.set(sessionID, entry);
-    }
-    this.settle(entry, key);
+  private noteDirectory(turn: Turn, key: string): void {
+    turn.directories ??= { settled: new Set(), pending: new Set() };
+    if (!turn.directories.settled.has(key)) this.settle(turn.directories, key);
   }
 
   private settle(entry: TurnSettings, key: string): void {
@@ -254,7 +246,7 @@ export class Capture {
    * that ran in a directory where the plugin still does not run is not captured at all.
    */
   private settingsOf(turn: Turn): Settings | undefined {
-    const entry = this.state.snapshots.get(turn.sessionID);
+    const entry = turn.directories;
     if (entry) {
       for (const key of [...entry.pending]) this.settle(entry, key);
       if (entry.pending.size > 0) return undefined;
@@ -264,10 +256,19 @@ export class Capture {
     return key ? this.settingsFor(key) : undefined;
   }
 
+  /** Sends the turns that ended while the previous capture was closing (see handle). */
+  private sendLate(): void {
+    for (const turn of this.state.late.splice(0)) {
+      const entry = turn.directories;
+      if (entry) for (const key of [...entry.pending]) this.settle(entry, key);
+      // One that also ran in a directory where the plugin is not set up again yet waits for it.
+      if (entry?.pending.size) this.state.late.push(turn);
+      else this.export(turn);
+    }
+  }
+
   private export(turn: Turn): void {
-    const key = this.state.sessions.get(turn.sessionID);
     const settings = this.settingsOf(turn);
-    if (turn.terminal?.kind !== "interrupted" || !turn.terminal.synthesized) this.state.snapshots.delete(turn.sessionID);
     if (!settings) {
       this.log.debug(`turn in session ${turn.sessionID} not captured: the plugin does not run in its directory`);
       return;
@@ -276,9 +277,7 @@ export class Capture {
       this.log.debug(`turn in session ${turn.sessionID} not captured: tracing is off for its directory`);
       return;
     }
-    const place = key ? this.places.get(key) : undefined;
-    const hostVersion = place?.subscriber?.context.app.version ?? [...(place?.instances ?? [])][0]?.context.app.version ?? "unknown";
-    const spans = buildSpans(turn, { settings, hostVersion });
+    const spans = buildSpans(turn, { settings, hostVersion: this.state.hostVersion ?? "unknown" });
     this.sender.enqueue(this.destination, traceIdFor(turn.sessionID, turn.key), spans);
   }
 
@@ -294,10 +293,13 @@ export class Capture {
   }
 
   private async flush(started: number): Promise<void> {
-    for (const place of this.places.values()) this.unsubscribe(place);
     for (const turn of this.state.turns.openTurnsEndedAt(this.now())) this.export(turn);
     this.log.debug(`shutdown started: ${this.sender.pending} trace(s) to send within ${SHUTDOWN_BUDGET_MS} ms`);
     await this.sender.shutdown(started + SHUTDOWN_BUDGET_MS);
+    // OpenCode keeps publishing while this cleanup runs and sets the plugin up again only after
+    // it returns, so the subscription stayed open until now (see handle).
+    for (const place of this.places.values()) this.unsubscribe(place);
+    this.places.clear();
     this.log.debug(`shutdown finished after ${this.now() - started} ms; ${this.sender.pending} trace(s) not delivered`);
   }
 }

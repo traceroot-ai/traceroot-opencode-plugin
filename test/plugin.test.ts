@@ -38,7 +38,7 @@ describe("plugin entry", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     process.env = { ...saved };
-    for (const name of ["capture", "state", "flush"]) delete (globalThis as Record<symbol, unknown>)[Symbol.for(`traceroot.opencode.${name}`)];
+    for (const name of ["capture", "state", "flush"]) delete (globalThis as Record<symbol, unknown>)[Symbol.for(`traceroot.opencode.${name}.v1`)];
   });
 
   it("gives a setup that arrives while the last cleanup is still sending its own capture, which sends after it", async () => {
@@ -75,5 +75,42 @@ describe("plugin entry", () => {
     expect(sentB).toHaveLength(1);
     expect(heldAborted).toBeGreaterThan(0);
     expect(sentB[0]!.at).toBeGreaterThanOrEqual(heldAborted);
+  }, 10_000);
+
+  it("sends after every earlier cleanup's requests, also when the cleanup in between had nothing to send", async () => {
+    process.env = { ...saved, TRACE_TO_TRACEROOT: "true", TRACEROOT_API_KEY: "k", TRACEROOT_HOST_URL: "http://traceroot.test" };
+    const requests: Array<{ at: number; complete: boolean }> = [];
+    let heldAborted = 0;
+    vi.stubGlobal("fetch", (_url: string, init: { body: Uint8Array; signal: AbortSignal }) => {
+      const complete = !Buffer.from(init.body).includes(Buffer.from("interrupted: shutdown"));
+      requests.push({ at: Date.now(), complete });
+      // TraceRoot holds the interim version open until the first cleanup's deadline aborts it.
+      if (!complete) return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => {
+        heldAborted = Date.now();
+        reject(new DOMException("aborted", "AbortError"));
+      }));
+      return Promise.resolve(new Response(null, { status: 200 }));
+    });
+    const { default: plugin } = await import("../src/index.js");
+
+    const a = context("/a");
+    const cleanA = plugin.setup(a.ctx);
+    const t = new Events("ses_t", "/a");
+    a.push([t.enqueued("m", "hi"), t.started(), t.delivered("m"), t.stepStarted("s")]);
+    await tick();
+    const flushA = cleanA(); // sends the interim version, held open
+    await tick(30);
+    const b = context("/a");
+    await plugin.setup(b.ctx)(); // the turn has not changed since: nothing to send
+    const c = context("/a");
+    const cleanC = plugin.setup(c.ctx);
+    c.push([t.text("s", "done"), t.stepEnded("s"), t.succeeded()]);
+    await flushA;
+    await tick(50);
+    await cleanC();
+
+    expect(requests.map((r) => r.complete)).toEqual([false, true]);
+    expect(heldAborted).toBeGreaterThan(0);
+    expect(requests[1]!.at).toBeGreaterThanOrEqual(heldAborted);
   }, 10_000);
 });

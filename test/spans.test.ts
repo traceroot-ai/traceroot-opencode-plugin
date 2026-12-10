@@ -1,7 +1,8 @@
 import { SpanStatusCode } from "@opentelemetry/api";
+import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { describe, expect, it } from "vitest";
 import type { Settings } from "../src/config.js";
-import { buildSpans, errorMessage, ROOT_NAME } from "../src/spans.js";
+import { buildSpans, errorMessage, ROOT_NAME, wellFormed } from "../src/spans.js";
 import { type Turn, TurnAssembler } from "../src/turns.js";
 import { Events } from "./helpers.js";
 
@@ -56,6 +57,7 @@ describe("buildSpans", () => {
       "gen_ai.usage.cache_creation.input_tokens": 326,
       "traceroot.llm.usage.input_is_net": true,
     });
+    expect(meta(step!)).toMatchObject({ provider: "anthropic" });
     const keys = spans.flatMap((s) => Object.keys(s.attributes));
     expect(keys.filter((k) => k.includes("cost"))).toEqual([]);
     expect(byType(spans, "AGENT")[0]!.attributes["gen_ai.usage.input_tokens"]).toBeUndefined();
@@ -89,11 +91,39 @@ describe("buildSpans", () => {
     expect(byType(quiet, "TOOL")[0]!.attributes["gen_ai.tool.name"]).toBe("read");
   });
 
+  it("says whether the model provider ran a tool", () => {
+    expect(meta(byType(spans, "TOOL")[0]!)).toEqual({ provider_executed: true });
+  });
+
+  it("gives calls that reuse a call id in different steps their own spans", () => {
+    const r = new Events("ses_dup");
+    const t = turnOf([r.started(), r.stepStarted("m1"), r.toolCalled("m1", "call_0", {}), r.toolSuccess("m1", "call_0", "a"), r.stepEnded("m1"),
+      r.stepStarted("m2"), r.toolCalled("m2", "call_0", {}), r.toolSuccess("m2", "call_0", "b"), r.stepEnded("m2"), r.succeeded()]);
+    const tools = byType(buildSpans(t, { settings: on, hostVersion: "2.5.0" }), "TOOL");
+    expect(new Set(tools.map((s) => s.spanContext().spanId)).size).toBe(2);
+  });
+
   it("truncates long content and flags it", () => {
     const t = turnOf(new Events("ses_t").readTurn("x".repeat(50)));
     const [root] = buildSpans(t, { settings: { ...on, maxChars: 10 }, hostVersion: "2.5.0" });
     expect(String(root!.attributes["traceroot.span.input"])).toMatch(/^x{10}…\[truncated 40 chars\]$/);
     expect(meta(root!).truncated).toBe(true);
+  });
+
+  it("never cuts inside a surrogate pair, and never sends an unpaired one", () => {
+    const t = turnOf(new Events("ses_u").readTurn("a😀😀"));
+    const [root] = buildSpans(t, { settings: { ...on, maxChars: 2 }, hostVersion: "2.5.0" });
+    expect(root!.attributes["traceroot.span.input"]).toBe("a…[truncated 4 chars]");
+    expect(wellFormed("x\uD83D")).toBe("x\uFFFD");
+    expect(wellFormed("\uDE00y😀")).toBe("\uFFFDy😀");
+    // protobufjs writes an unpaired surrogate in a short string as bytes that are not UTF-8
+    // (ED A0..BF), which TraceRoot cannot decode.
+    const u = new Events("ses_u2");
+    const lone = turnOf([u.started(), u.stepStarted("m"), u.toolInput("m", "c", "mcp_\uD83D"), u.toolCalled("m", "c", {}),
+      u.toolSuccess("m", "c", "\uDC00"), u.stepEnded("m"), u.succeeded()]);
+    const body = ProtobufTraceSerializer.serializeRequest(buildSpans(lone, { settings: on, hostVersion: "2.5.0" }))!;
+    const surrogateBytes = body.findIndex((b, i) => b === 0xed && (body[i + 1]! & 0xe0) === 0xa0);
+    expect(surrogateBytes).toBe(-1);
   });
 });
 
@@ -114,6 +144,23 @@ describe("status", () => {
     const interrupted = buildSpans(turnOf([e.started(), e.interrupted("user")]), { settings: on, hostVersion: "x" });
     expect(interrupted[0]!.status).toEqual({ code: SpanStatusCode.ERROR, message: "interrupted: user" });
     expect(meta(interrupted[0]!)).toMatchObject({ terminal: "interrupted", interrupted_reason: "user" });
+  });
+
+  it("marks steps and tools still running when the execution ended ERROR, without content", () => {
+    const e = new Events("ses_open");
+    const a = new TurnAssembler();
+    for (const ev of [e.started(), e.stepStarted("m"), e.text("m", "partial"), e.toolCalled("m", "c", { secret: "SENTINEL" })]) a.handle(ev);
+    const [interim] = a.openTurnsEndedAt(Date.now());
+    for (const settings of [on, off]) {
+      const spans = buildSpans(interim!, { settings, hostVersion: "2.5.0" });
+      const message = "not finished: the turn was interrupted (shutdown)";
+      expect(byType(spans, "LLM")[0]!.status).toEqual({ code: SpanStatusCode.ERROR, message });
+      expect(byType(spans, "TOOL")[0]!.status).toEqual({ code: SpanStatusCode.ERROR, message });
+      expect(meta(byType(spans, "LLM")[0]!)).toMatchObject({ finished: false });
+    }
+    const failed = turnOf([e.started(), e.stepStarted("n"), e.failed("ProviderError", "SENTINEL")]);
+    expect(byType(buildSpans(failed, { settings: on, hostVersion: "2.5.0" }), "LLM")[0]!.status.message)
+      .toBe("not finished: the turn failed");
   });
 
   it("keeps error message text out when content capture is off", () => {

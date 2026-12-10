@@ -73,14 +73,18 @@ Plugin options go in the plugin's entry in `opencode.json`:
 }
 ```
 
-Settings apply per directory: one OpenCode service can serve several projects, and each project's `opencode.json` can set its own options. The strictest value wins: a `false` for tracing or content capture in the environment or in that project's options turns it off for that project, and the smallest character limit applies. Tracing needs `true` from the environment or the options, and an API key. A session moved to another directory follows that directory's settings. A turn during which it moves gets the stricter of the two directories' settings, and is not captured if the plugin is not running in both directories by the time the turn ends.
+Settings apply per directory: one OpenCode service can serve several projects, and each project's `opencode.json` can set its own options. The strictest value wins: a `false` for tracing or content capture in the environment or in that project's options turns it off for that project, and the smallest character limit applies. Tracing needs `true` from the environment or the options, and an API key.
+
+A project's `opencode.json` that lists the plugin replaces the plugin's entry in your global `opencode.json`, options included, so your global plugin options do not apply in that project. To keep tracing or content capture off everywhere, set it in the environment (`TRACE_TO_TRACEROOT=false` or `TRACEROOT_OPENCODE_CAPTURE_CONTENT=false`), which a repository cannot override.
+
+A session moved to another directory follows that directory's settings. A turn during which it moves gets the stricter of the two directories' settings, and is not captured if the plugin is not running in both directories by the time the turn ends.
 
 ## What is captured
 
 | | Content capture on | Content capture off |
 |---|---|---|
 | Session id, turn and step structure, timestamps | yes | yes |
-| Model id and provider, token usage per model call | yes | yes |
+| Model id, provider (in the model call's metadata), token usage per model call | yes | yes |
 | Tool names, success or failure | yes | yes |
 | Turn outcome: succeeded, failed, interrupted and why | yes | yes |
 | Error type and HTTP status | yes | yes |
@@ -89,7 +93,7 @@ Settings apply per directory: one OpenCode service can serve several projects, a
 
 Token usage is taken from each model call once. Cost is not sent; TraceRoot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so TraceRoot's totals can be slightly below OpenCode's own session total.
 
-A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error.
+A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish.
 
 Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images and attachments, and shell-mode commands.
 
@@ -102,14 +106,15 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
   - more than 20 turns (or 32 MiB) are waiting to be sent, in which case the oldest waiting turn is dropped;
   - it is still unsent when OpenCode shuts down: shutdown waits at most 2 seconds for sends, then cancels them;
   - OpenCode crashes or is killed.
-- Tracing never blocks OpenCode or changes what it does. If TraceRoot is unreachable, OpenCode still finishes, at most about 2 seconds later at shutdown.
+- When OpenCode reloads the plugin during a turn (for example because its options changed), the turn so far is sent as interrupted, and the complete turn replaces it when it ends.
+- Tracing does not change what OpenCode does, and turns are sent in the background. Only the plugin's cleanup waits for sends, for at most 2 seconds: at shutdown, OpenCode finishes up to 2 seconds later; while OpenCode reloads the plugin, new prompts and tool calls in that directory can wait up to 2 seconds.
 
 ## Turn tracing off
 
 Any of these stops tracing:
 
-- Set `"enabled": false` in the plugin's options in your global `opencode.json`. The running service applies it to the next turn.
-- Set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`.
+- Set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn tracing back on.
+- Set `"enabled": false` in the plugin's options in your global `opencode.json`. The running service applies it to the next turn. It does not apply in a project whose own `opencode.json` lists the plugin (see [Settings](#settings)).
 - Uninstall the plugin.
 
 ## Uninstall

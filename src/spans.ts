@@ -19,11 +19,19 @@ const scope = { name: PLUGIN_NAME, version: PLUGIN_VERSION };
 
 const hrTime = (ms: number): HrTime => [Math.floor(ms / 1000), Math.round((ms % 1000) * 1e6)];
 
-/** Cuts `text` to `max` characters and reports whether it did. */
+/** Cuts `text` to `max` characters, never inside a surrogate pair, and reports whether it did. */
 function cut(text: string, max: number): [string, boolean] {
   if (text.length <= max) return [text, false];
-  return [`${text.slice(0, max)}…[truncated ${text.length - max} chars]`, true];
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
+  return [`${text.slice(0, end)}…[truncated ${text.length - end} chars]`, true];
 }
+
+/**
+ * Replaces unpaired surrogates with U+FFFD. The protobuf writer encodes them as bytes that are
+ * not UTF-8, and TraceRoot then drops the whole request after accepting it.
+ */
+export const wellFormed = (text: string): string =>
+  text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 
 const asText = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value ?? null));
 
@@ -50,12 +58,15 @@ type Draft = {
 };
 
 function readable(traceId: string, d: Draft): ReadableSpan {
+  for (const [key, value] of Object.entries(d.attributes)) {
+    if (typeof value === "string") d.attributes[key] = wellFormed(value);
+  }
   const start = hrTime(d.start);
   const endMs = Math.max(d.end, d.start);
   const end = hrTime(endMs);
   const context = { traceId, spanId: d.spanId, traceFlags: TraceFlags.SAMPLED, isRemote: false };
   return {
-    name: d.name,
+    name: wellFormed(d.name),
     kind: SpanKind.INTERNAL,
     spanContext: () => context,
     parentSpanContext: d.parentSpanId
@@ -64,7 +75,7 @@ function readable(traceId: string, d: Draft): ReadableSpan {
     startTime: start,
     endTime: end,
     status: d.error !== undefined
-      ? { code: SpanStatusCode.ERROR, message: d.error }
+      ? { code: SpanStatusCode.ERROR, message: wellFormed(d.error) }
       : { code: d.ok ? SpanStatusCode.OK : SpanStatusCode.UNSET },
     attributes: d.attributes,
     links: [],
@@ -100,6 +111,12 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     return attrs;
   };
 
+  // A step or tool still running when the execution ended did not succeed. The message names
+  // only how the execution ended, never its error text, which can be content.
+  const unfinished = terminal.kind === "succeeded"
+    ? undefined
+    : `not finished: the turn ${terminal.kind === "failed" ? "failed" : `was interrupted (${terminal.reason})`}`;
+
   const steps = [...turn.steps.values()].sort((a, b) => a.startedAt - b.startedAt);
   const toolsByStep = new Map<string, ToolCall[]>();
   for (const tool of turn.tools.values()) {
@@ -131,6 +148,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       attrs["traceroot.llm.model"] = step.model.id;
       attrs["gen_ai.system"] = step.model.providerID;
     }
+    const finished = step.endedAt !== undefined;
     const t = step.tokens;
     if (t) {
       // OpenCode's input count excludes cache reads and writes, and reasoning is
@@ -145,11 +163,15 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     io(attrs, "traceroot.span.input", input);
     io(attrs, "traceroot.span.output", output);
     attrs["traceroot.span.metadata"] = JSON.stringify(prune({
+      // TraceRoot does not store gen_ai.system; the provider tells apart the same model
+      // served by different providers.
+      provider: step.model?.providerID || undefined,
       finish: step.finish,
       raw_finish: step.rawFinish,
       variant: step.model?.variant,
       agent: step.agent,
       retries: step.retries || undefined,
+      finished: finished ? undefined : false,
     }));
     return {
       name: step.model?.id ?? "model call",
@@ -158,8 +180,8 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       start: step.startedAt,
       end: step.endedAt ?? terminal!.at,
       attributes: attrs,
-      error: step.error ? errorMessage(step.error, settings) : undefined,
-      ok: step.endedAt !== undefined && !step.error,
+      error: step.error ? errorMessage(step.error, settings) : finished ? undefined : unfinished,
+      ok: finished && !step.error,
     };
   }
 
@@ -168,19 +190,20 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     if (tool.name) attrs["gen_ai.tool.name"] = tool.name;
     io(attrs, "traceroot.span.input", tool.input);
     io(attrs, "traceroot.span.output", tool.output);
+    const finished = tool.endedAt !== undefined;
     attrs["traceroot.span.metadata"] = JSON.stringify(prune({
-      executed: tool.executed,
-      finished: tool.endedAt !== undefined ? undefined : false,
+      provider_executed: tool.providerExecuted,
+      finished: finished ? undefined : false,
     }));
     return {
       name: tool.name ?? "tool",
-      spanId: spanIdFor(`${turn.sessionID}:tool:${tool.id}`),
+      spanId: spanIdFor(`${turn.sessionID}:tool:${tool.stepId}:${tool.id}`),
       parentSpanId: parent,
       start: tool.startedAt,
       end: tool.endedAt ?? fallbackEnd,
       attributes: attrs,
-      error: tool.error ? errorMessage(tool.error, settings) : undefined,
-      ok: tool.endedAt !== undefined && !tool.error,
+      error: tool.error ? errorMessage(tool.error, settings) : finished ? undefined : unfinished,
+      ok: finished && !tool.error,
     };
   }
 

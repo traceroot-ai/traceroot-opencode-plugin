@@ -13,8 +13,10 @@ describe("TurnAssembler", () => {
     expect(turn).toBeDefined();
     expect(turn!.prompts).toEqual(["read notes.txt"]);
     expect([...turn!.steps.keys()]).toEqual(["msg_a1", "msg_a1b"]);
-    const tool = turn!.tools.get("call_1")!;
-    expect(tool).toMatchObject({ name: "read", stepId: "msg_a1", output: "file contents", input: { filePath: "notes.txt" } });
+    const tool = turn!.tools.get("msg_a1:call_1")!;
+    expect(tool).toMatchObject({
+      name: "read", stepId: "msg_a1", output: "file contents", input: { filePath: "notes.txt" }, providerExecuted: true,
+    });
     expect(turn!.steps.get("msg_a1b")!.texts.get(0)).toBe("The file says hello.");
     expect(turn!.terminal?.kind).toBe("succeeded");
   });
@@ -54,7 +56,7 @@ describe("TurnAssembler", () => {
     for (const ev of [e.started(), e.stepStarted("m"), e.toolInput("m", "c", "read"), e.toolCalled("m", "c", {}),
       e.toolFailed("m", "c", "File not found: /x"), e.stepFailed("m")]) a.handle(ev);
     const turn = a.handle(e.succeeded())!;
-    expect(turn.tools.get("c")!.error).toEqual({ type: "ToolError", message: "File not found: /x", status: undefined });
+    expect(turn.tools.get("m:c")!.error).toEqual({ type: "ToolError", message: "File not found: /x", status: undefined });
     expect(turn.steps.get("m")!.error!.status).toBe(529);
   });
 
@@ -71,6 +73,31 @@ describe("TurnAssembler", () => {
     expect(done.key).toBe(open[0]!.key);
     expect(done.terminal?.kind).toBe("succeeded");
     expect(a.openTurnsEndedAt(43)).toHaveLength(0);
+  });
+
+  it("leaves an open execution out of the next interim when nothing happened since the last one", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    a.handle(e.started());
+    a.handle(e.stepStarted("m"));
+    expect(a.openTurnsEndedAt(1)).toHaveLength(1);
+    expect(a.openTurnsEndedAt(2)).toHaveLength(0);
+    a.handle(e.text("m", "more"));
+    expect(a.openTurnsEndedAt(3)).toHaveLength(1);
+  });
+
+  it("keeps two calls that reuse one call id in different steps", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    for (const ev of [e.started(),
+      e.stepStarted("m1"), e.toolInput("m1", "call_0", "bash"), e.toolCalled("m1", "call_0", { command: "false" }),
+      e.toolFailed("m1", "call_0", "exit 1"), e.stepEnded("m1"),
+      e.stepStarted("m2"), e.toolInput("m2", "call_0", "read"), e.toolCalled("m2", "call_0", { filePath: "a" }),
+      e.toolSuccess("m2", "call_0", "ok"), e.stepEnded("m2")]) a.handle(ev);
+    const turn = a.handle(e.succeeded())!;
+    expect([...turn.tools.values()].map((t) => [t.stepId, t.name, t.error?.type])).toEqual([
+      ["m1", "bash", "ToolError"], ["m2", "read", undefined],
+    ]);
   });
 
   it("keeps a retried step's first start and its retry count", () => {
