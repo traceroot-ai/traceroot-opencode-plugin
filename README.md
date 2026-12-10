@@ -73,7 +73,7 @@ Plugin options go in the plugin's entry in `opencode.json`:
 }
 ```
 
-Settings apply per directory: one OpenCode service can serve several projects, and each project's `opencode.json` can set its own options. The strictest value wins: a `false` for tracing or content capture in the environment or in that project's options turns it off for that project, and the smallest character limit applies. Tracing needs `true` from the environment or the options, and an API key. A session moved to another directory follows that directory's settings. A turn during which it moves gets the stricter of the two directories' settings, and is not captured if the plugin does not run in one of them.
+Settings apply per directory: one OpenCode service can serve several projects, and each project's `opencode.json` can set its own options. The strictest value wins: a `false` for tracing or content capture in the environment or in that project's options turns it off for that project, and the smallest character limit applies. Tracing needs `true` from the environment or the options, and an API key. A session moved to another directory follows that directory's settings. A turn during which it moves gets the stricter of the two directories' settings, and is not captured if the plugin is not running in both directories by the time the turn ends.
 
 ## What is captured
 

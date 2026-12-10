@@ -50,7 +50,7 @@ class BoundedSet {
 export class CaptureState {
   /** The directory of each session, by session id. */
   readonly sessions = new Map<string, string>();
-  /** The settings of each running execution, by session id (see Capture.fixSettings). */
+  /** The settings of each running execution, by session id (see Capture.noteDirectory). */
   readonly snapshots = new Map<string, TurnSettings>();
   readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   readonly turns = new TurnAssembler();
