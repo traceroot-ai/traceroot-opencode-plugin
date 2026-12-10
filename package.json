@@ -1,0 +1,40 @@
+{
+  "name": "@traceroot-ai/opencode-plugin",
+  "version": "0.1.0",
+  "description": "Trace OpenCode sessions to TraceRoot",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/traceroot-ai/traceroot-opencode-plugin.git"
+  },
+  "keywords": ["opencode", "opencode-plugin", "traceroot", "tracing", "opentelemetry"],
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/index.js"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/core": "2.1.0",
+    "@opentelemetry/otlp-transformer": "0.205.0",
+    "@opentelemetry/resources": "2.1.0",
+    "@opentelemetry/sdk-trace-base": "2.1.0"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.5.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.14.0"
+}
