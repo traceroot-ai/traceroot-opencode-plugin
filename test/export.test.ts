@@ -145,8 +145,17 @@ describe("fetchTransport", () => {
     const sender = new Sender(log, async () => 301, fast);
     sender.enqueue(destination, "t1", spansFor("s1"));
     await settle();
-    expect(lines.join("\n")).toContain("redirected (HTTP 301)");
+    expect(lines.join("\n")).toContain("redirect (HTTP 301)");
+    expect(lines.join("\n")).toContain("TraceRoot API address");
     expect(sender.pending).toBe(0);
+  });
+
+  it("warns about a turn that ends after shutdown started", async () => {
+    const { log, lines } = logger();
+    const sender = new Sender(log, async () => 200, fast);
+    await sender.shutdown(Date.now());
+    expect(sender.enqueue(destination, "late", spansFor("s1"))).toBe(false);
+    expect(lines.join("\n")).toContain("trace late ended after shutdown started");
   });
 });
 

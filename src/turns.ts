@@ -201,9 +201,11 @@ export class TurnAssembler {
         const ref = str(model.id) ? { id: str(model.id)!, providerID: str(model.providerID) ?? "", variant: str(model.variant) } : undefined;
         const known = turn.steps.get(stepId);
         if (known) {
-          // A retry before any output starts the same step again: it keeps its first start and retry count.
+          // A retry before any output starts the same step again: it keeps its first start and
+          // retry count, and its outcome comes from the attempt that ends it.
           known.model = ref ?? known.model;
           known.agent = str(data.agent) ?? known.agent;
+          Object.assign(known, { endedAt: undefined, tokens: undefined, finish: undefined, rawFinish: undefined, error: undefined });
           return undefined;
         }
         turn.steps.set(stepId, {

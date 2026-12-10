@@ -198,18 +198,41 @@ describe("Capture", () => {
     expect(contentOf(sender.sent[1]!.spans)).not.toContain("SENTINEL-2");
   });
 
-  it("subscribes again when OpenCode ends the event stream on its own", async () => {
+  it("keeps a session's directory when another session's run enqueues work for it", () => {
+    // OpenCode can admit an inbox item for a session from another session's run; that event
+    // carries the other run's directory, not the session's own.
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a", { captureContent: true }).context);
+    capture.register(fakeContext("/b", { captureContent: false }).context);
+    const e = new Events("ses_k", "/b");
+    capture.handle(e.created());
+    const [enqueued, ...rest] = e.readTurn("SENTINEL-K");
+    capture.handle({ ...enqueued!, location: { directory: "/a" } });
+    for (const ev of rest) capture.handle(ev);
+    expect(sender.sent).toHaveLength(1);
+    expect(contentOf(sender.sent[0]!.spans)).not.toContain("SENTINEL-K");
+  });
+
+  it("subscribes again at once when OpenCode ends the event stream, and paces repeats", async () => {
     const sender = new RecordingSender();
     const lines: string[] = [];
     const capture = new Capture(env, new Logger((l) => lines.push(l)), sender);
     const a = fakeContext("/a");
     capture.register(a.context);
     a.subscriptions[0]!.end();
-    await new Promise((r) => setTimeout(r, RESUBSCRIBE_DELAY_MS + 50));
+    await tick();
     expect(a.live()).toHaveLength(1);
     for (const e of new Events("ses_1", "/a").readTurn("hi")) a.live()[0]!.push(e);
     await tick();
     expect(sender.sent).toHaveLength(1);
     expect(lines.join("\n")).toContain("event subscription ended");
+    // Ending again right away waits before subscribing, so a failing stream cannot spin.
+    a.live()[0]!.end();
+    await tick();
+    expect(a.live()).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, RESUBSCRIBE_DELAY_MS + 50));
+    expect(a.live()).toHaveLength(1);
+    expect(a.subscriptions).toHaveLength(3);
   });
 });

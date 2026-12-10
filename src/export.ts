@@ -81,7 +81,11 @@ export class Sender {
 
   /** Queues a turn's spans. Returns false when the sender is shutting down or the turn could not be serialized. */
   enqueue(destination: Destination, traceId: string, spans: ReadableSpan[]): boolean {
-    if (this.closing || spans.length === 0) return false;
+    if (spans.length === 0) return false;
+    if (this.closing) {
+      this.log.warn("closing", `trace ${traceId} ended after shutdown started; it was not sent`);
+      return false;
+    }
     const batches: Batch[] = [];
     for (const group of splitBySize(spans, this.limits.maxRequestBytes, this.limits.maxSpansPerRequest)) {
       const body = ProtobufTraceSerializer.serializeRequest(group);
@@ -163,7 +167,7 @@ export class Sender {
         return "retry";
       }
       if (status >= 300 && status < 400) {
-        this.log.warn("redirect", `the TraceRoot host redirected (HTTP ${status}); set the host URL to the address it redirects to. Trace ${job.traceId} was dropped`);
+        this.log.warn("redirect", `TraceRoot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the TraceRoot API address, for example its https:// address. Trace ${job.traceId} was dropped`);
         return "rejected";
       }
       this.log.warn(`http:${status}`, `TraceRoot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`);

@@ -9,14 +9,18 @@ import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from "./turns.js";
 /** Total time cleanup may take, from its start, including the final sends. */
 export const SHUTDOWN_BUDGET_MS = 2_000;
 
-/** Pause before subscribing again after OpenCode ended a directory's event stream. */
+/**
+ * After OpenCode ends a directory's event stream, the plugin subscribes again at once; if the
+ * stream ended less than RESUBSCRIBE_WINDOW_MS before, it waits RESUBSCRIBE_DELAY_MS first.
+ */
 export const RESUBSCRIBE_DELAY_MS = 250;
+const RESUBSCRIBE_WINDOW_MS = 1_000;
 
 const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
 
 type Instance = { context: HostContext; key: string };
-type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController };
+type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController; endedAt?: number };
 
 export const locationKey = (location: HostLocation): string => `${location.directory}\u0000${location.workspaceID ?? ""}`;
 
@@ -149,14 +153,17 @@ export class Capture {
       }
       if (stop.signal.aborted || place.stop !== stop) return;
       // OpenCode ended the stream on its own, for example with a stream error, while this
-      // directory still captures. Subscribe again after a pause, so a stream that keeps
-      // failing cannot spin.
+      // directory still captures. Events are not replayed, so subscribe again at once, but
+      // pause when it ended moments ago too, so a stream that keeps failing cannot spin.
       this.log.warn("subscribe", `event subscription ended (${reason}); subscribing again`);
+      const now = this.now();
+      const repeated = place.endedAt !== undefined && now - place.endedAt < RESUBSCRIBE_WINDOW_MS;
+      place.endedAt = now;
       place.subscriber = undefined;
       place.stop = undefined;
       const timer = setTimeout(() => {
         if (!this.retired && this.places.get(place.key) === place) this.refresh(place.key);
-      }, RESUBSCRIBE_DELAY_MS);
+      }, repeated ? RESUBSCRIBE_DELAY_MS : 0);
       (timer as { unref?: () => void }).unref?.();
     })();
   }
@@ -180,14 +187,18 @@ export class Capture {
       const data = event.data as { sessionID?: unknown; location?: HostLocation } | undefined;
       const sessionID = data?.sessionID;
       // A session runs in the directory its latest located event names: session.moved names the
-      // new one in its data, session.created names it there too, and other events may carry it
-      // on the envelope.
+      // new one in its data, session.created names it there too, and other events carry it on
+      // the envelope. An inbox item can be enqueued from another session's run, with that run's
+      // directory on the envelope, so it only places a session not seen before.
       const location = event.type === "session.moved"
         ? data?.location
         : event.location ?? (event.type === "session.created" ? data?.location : undefined);
       if (typeof sessionID === "string" && location?.directory) {
-        if (!sessions.has(sessionID) && sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
-        sessions.set(sessionID, locationKey(location));
+        const known = sessions.has(sessionID);
+        if (!known || event.type !== "session.inbox.enqueued") {
+          if (!known && sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
+          sessions.set(sessionID, locationKey(location));
+        }
       }
       const turn = this.state.turns.handle(event);
       if (event.type === "session.execution.started" && typeof sessionID === "string") {
