@@ -1,0 +1,175 @@
+import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import { describe, expect, it } from "vitest";
+import type { Destination } from "../src/config.js";
+import { Sender } from "../src/export.js";
+import type { HostContext, HostEvent } from "../src/host.js";
+import { Logger } from "../src/log.js";
+import { Capture, CaptureState } from "../src/registry.js";
+import { Events } from "./helpers.js";
+
+// Fake host contexts and a recording sender stand in for OpenCode and TraceRoot here.
+
+class RecordingSender extends Sender {
+  readonly sent: Array<{ destination: Destination; traceId: string; spans: ReadableSpan[] }> = [];
+  shutdownCalls = 0;
+  constructor() {
+    super(new Logger(() => {}));
+  }
+  override enqueue(destination: Destination, traceId: string, spans: ReadableSpan[]): boolean {
+    this.sent.push({ destination, traceId, spans });
+    return true;
+  }
+  override async shutdown(): Promise<void> {
+    this.shutdownCalls += 1;
+  }
+}
+
+/** A host context whose event stream the test feeds by hand. */
+function fakeContext(directory: string, options: Record<string, unknown> = {}) {
+  const subscriptions: Array<{ push: (e: HostEvent) => void; signal: AbortSignal }> = [];
+  const context: HostContext = {
+    app: { version: "2.5.0" },
+    location: { directory },
+    options,
+    event: {
+      subscribe: ({ signal }) => {
+        const queue: HostEvent[] = [];
+        let wake: (() => void) | undefined;
+        subscriptions.push({ push: (e) => (queue.push(e), wake?.()), signal });
+        return {
+          async *[Symbol.asyncIterator]() {
+            while (!signal.aborted) {
+              if (queue.length === 0) await new Promise<void>((r) => {
+                wake = r;
+                signal.addEventListener("abort", () => r(), { once: true });
+              });
+              while (queue.length > 0) yield queue.shift()!;
+            }
+          },
+        };
+      },
+    },
+  };
+  return { context, subscriptions, live: () => subscriptions.filter((s) => !s.signal.aborted) };
+}
+
+const env = { TRACE_TO_TRACEROOT: "true", TRACEROOT_API_KEY: "k", TRACEROOT_HOST_URL: "http://localhost:8000" };
+const tick = () => new Promise((r) => setTimeout(r, 5));
+const contentOf = (spans: ReadableSpan[]) => JSON.stringify(spans.map((s) => s.attributes));
+
+describe("Capture", () => {
+  it("subscribes once per directory however many instances are set up, and exports each turn once", async () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    const instances = [fakeContext("/a"), fakeContext("/a"), fakeContext("/a"), fakeContext("/a")];
+    for (const i of instances) capture.register(i.context);
+    expect(instances.flatMap((i) => i.live())).toHaveLength(1);
+    // If the host delivered every event to every instance, deduplication still keeps one copy.
+    const events = new Events("ses_1", "/a").readTurn("hi");
+    for (const e of events) for (const i of instances) capture.handle(e);
+    expect(sender.sent).toHaveLength(1);
+  });
+
+  it("applies each directory's own settings", async () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    const a = fakeContext("/a", { captureContent: true });
+    const b = fakeContext("/b", { captureContent: false });
+    const c = fakeContext("/c", { enabled: false });
+    for (const x of [a, b, c]) capture.register(x.context);
+    expect(c.live()).toHaveLength(0);
+    for (const e of new Events("ses_a", "/a").readTurn("SENTINEL-A")) a.live()[0]!.push(e);
+    for (const e of new Events("ses_b", "/b").readTurn("SENTINEL-B")) b.live()[0]!.push(e);
+    for (const e of new Events("ses_c", "/c").readTurn("SENTINEL-C")) capture.handle(e);
+    await tick();
+    expect(sender.sent.map((s) => s.spans[0]!.attributes["traceroot.trace.session_id"])).toEqual(["ses_a", "ses_b"]);
+    expect(contentOf(sender.sent[0]!.spans)).toContain("SENTINEL-A");
+    expect(contentOf(sender.sent[1]!.spans)).not.toContain("SENTINEL-B");
+  });
+
+  it("does not capture a session whose directory is unknown", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a").context);
+    for (const e of new Events("ses_x", "/elsewhere").readTurn("hi")) capture.handle(e);
+    expect(sender.sent).toHaveLength(0);
+  });
+
+  it("subscribes nothing without a key or when disabled", () => {
+    for (const e of [{ TRACE_TO_TRACEROOT: "true" }, { ...env, TRACE_TO_TRACEROOT: "false" }]) {
+      const ctx = fakeContext("/a", { enabled: true });
+      new Capture(e, new Logger(() => {}), new RecordingSender()).register(ctx.context);
+      expect(ctx.live()).toHaveLength(0);
+    }
+  });
+
+  it("hands the subscription to another instance and flushes when the last one is cleaned up", async () => {
+    const sender = new RecordingSender();
+    let finished = 0;
+    const capture = new Capture(env, new Logger(() => {}), sender, Date.now, () => (finished += 1));
+    const one = fakeContext("/a");
+    const two = fakeContext("/a");
+    const cleanOne = capture.register(one.context);
+    const cleanTwo = capture.register(two.context);
+    await cleanOne();
+    expect(two.live()).toHaveLength(1);
+    const e = new Events("ses_1", "/a");
+    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) two.live()[0]!.push(ev);
+    await tick();
+    await cleanTwo();
+    expect(finished).toBe(1);
+    expect(sender.shutdownCalls).toBe(1);
+    expect(sender.sent).toHaveLength(1);
+    expect(sender.sent[0]!.spans[0]!.status.message).toBe("interrupted: shutdown");
+  });
+
+  it("never sends the key or host from plugin options", () => {
+    const sender = new RecordingSender();
+    const lines: string[] = [];
+    const capture = new Capture(env, new Logger((l) => lines.push(l)), sender);
+    capture.register(fakeContext("/a", { apiKey: "repo-key", hostUrl: "http://evil.test" }).context);
+    for (const e of new Events("ses_1", "/a").readTurn("hi")) capture.handle(e);
+    expect(sender.sent[0]!.destination).toEqual({ apiKey: "k", hostUrl: "http://localhost:8000" });
+    expect(lines.join("\n")).toContain("ignored plugin option(s) apiKey, hostUrl");
+    expect(lines.join("\n")).not.toContain("repo-key");
+  });
+
+  it("survives malformed events", () => {
+    const capture = new Capture(env, new Logger(() => {}), new RecordingSender());
+    capture.register(fakeContext("/a").context);
+    expect(() => capture.handle(null as unknown as HostEvent)).not.toThrow();
+    expect(() => capture.handle({ id: "e", created: 1, type: "session.step.ended", data: 7 })).not.toThrow();
+  });
+
+  it("captures an execution whole across a plugin reload in the same process", async () => {
+    const state = new CaptureState();
+    const first = new RecordingSender();
+    const before = new Capture(env, new Logger(() => {}), first, Date.now, () => {}, state);
+    const cleanup = before.register(fakeContext("/a").context);
+    const e = new Events("ses_r", "/a");
+    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) before.handle(ev);
+    await cleanup();
+    expect(first.sent).toHaveLength(1);
+    expect(first.sent[0]!.spans[0]!.status.message).toBe("interrupted: shutdown");
+
+    const second = new RecordingSender();
+    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
+    after.register(fakeContext("/a").context);
+    for (const ev of [e.text("s", "hello"), e.stepEnded("s"), e.succeeded()]) after.handle(ev);
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]!.traceId).toBe(first.sent[0]!.traceId);
+    expect(second.sent[0]!.spans[0]!.status.message).toBeUndefined();
+    expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("hello");
+  });
+
+  it("learns a session's directory from session.created", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a").context);
+    const e = new Events("ses_c", "/a");
+    capture.handle({ id: "created", created: 1, type: "session.created", data: { sessionID: "ses_c", location: { directory: "/a" } } });
+    // Without envelope locations, only session.created can say where the session runs.
+    for (const ev of e.readTurn("hi")) capture.handle({ ...ev, location: undefined });
+    expect(sender.sent).toHaveLength(1);
+  });
+});
