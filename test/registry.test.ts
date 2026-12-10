@@ -209,6 +209,41 @@ describe("Capture", () => {
     expect(second.sent).toHaveLength(1);
   });
 
+  it("leaves a turn that ends during the last cleanup to a capture set up meanwhile", async () => {
+    // A setup can arrive while the last cleanup is still sending; both then receive every event.
+    const state = new CaptureState();
+    let release = () => {};
+    class HeldSender extends RecordingSender {
+      override async shutdown(): Promise<void> {
+        await new Promise<void>((r) => (release = r));
+      }
+    }
+    const first = new HeldSender();
+    const before = new Capture(env, new Logger(() => {}), first, Date.now, () => {}, state);
+    const a = fakeContext("/a");
+    const clean = before.register(a.context);
+    const e = new Events("ses_both", "/a");
+    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a.live()[0]!.push(ev);
+    await tick();
+    const cleaning = clean();
+    await tick();
+    const second = new RecordingSender();
+    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
+    const b = fakeContext("/b");
+    after.register(b.context);
+    // The old subscription receives each event first.
+    for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) {
+      a.live()[0]!.push(ev);
+      b.live()[0]!.push(ev);
+    }
+    await tick();
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
+    expect(state.late).toHaveLength(0);
+    release();
+    await cleaning;
+  });
+
   it("does not send an open turn again at a later cleanup when nothing happened since", async () => {
     const state = new CaptureState();
     const one = new RecordingSender();

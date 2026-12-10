@@ -53,6 +53,8 @@ export class CaptureState {
   readonly late: Turn[] = [];
   /** The OpenCode version, from the last plugin instance set up. */
   hostVersion?: string;
+  /** The capture created last; a retired one handles events only until a newer one exists. */
+  latest?: object;
 }
 
 /**
@@ -81,6 +83,7 @@ export class Capture {
     private readonly state: CaptureState = new CaptureState(),
   ) {
     this.destination = readDestination(env);
+    state.latest = this;
   }
 
   register(context: HostContext): Cleanup {
@@ -183,6 +186,8 @@ export class Capture {
   handle(event: HostEvent): void {
     try {
       const { sessions } = this.state;
+      // A retired capture leaves events to a newer one, which receives them all too.
+      if (this.flushed && this.state.latest !== this) return;
       if (!event || typeof event.id !== "string" || !this.state.seen.add(event.id)) return;
       const data = event.data as { sessionID?: unknown; location?: HostLocation } | undefined;
       const sessionID = data?.sessionID;
