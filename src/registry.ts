@@ -45,7 +45,7 @@ class BoundedSet {
 export class CaptureState {
   /** The directory of each session, by session id. */
   readonly sessions = new Map<string, string>();
-  /** Settings taken when an execution started, by session id. */
+  /** The settings of each running execution, by session id, fixed at its first event from the session's own run. */
   readonly snapshots = new Map<string, Settings>();
   readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   readonly turns = new TurnAssembler();
@@ -201,13 +201,18 @@ export class Capture {
         }
       }
       const turn = this.state.turns.handle(event);
-      if (event.type === "session.execution.started" && typeof sessionID === "string") {
-        const key = sessions.get(sessionID);
-        const settings = key ? this.settingsFor(key) : undefined;
-        snapshots.delete(sessionID);
-        if (settings) {
-          if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
-          snapshots.set(sessionID, settings);
+      if (typeof sessionID === "string") {
+        if (event.type === "session.execution.started") snapshots.delete(sessionID);
+        else if (event.location?.directory && event.type !== "session.inbox.enqueued" && event.type !== "session.moved"
+          && !snapshots.has(sessionID) && this.state.turns.isOpen(sessionID)) {
+          // A turn's settings are fixed by its first event from the session's own run, which names
+          // the directory it runs in: execution.started names none, and an enqueued inbox item can
+          // name another run's directory.
+          const settings = this.settingsFor(locationKey(event.location));
+          if (settings) {
+            if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
+            snapshots.set(sessionID, settings);
+          }
         }
       }
       if (turn) this.export(turn);

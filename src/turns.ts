@@ -202,10 +202,12 @@ export class TurnAssembler {
         const known = turn.steps.get(stepId);
         if (known) {
           // A retry before any output starts the same step again: it keeps its first start and
-          // retry count, and its outcome comes from the attempt that ends it.
+          // retry count. After a failed attempt, the outcome comes from the attempt that ends it.
           known.model = ref ?? known.model;
           known.agent = str(data.agent) ?? known.agent;
-          Object.assign(known, { endedAt: undefined, tokens: undefined, finish: undefined, rawFinish: undefined, error: undefined });
+          if (known.error) {
+            Object.assign(known, { endedAt: undefined, tokens: undefined, finish: undefined, rawFinish: undefined, error: undefined });
+          }
           return undefined;
         }
         turn.steps.set(stepId, {
@@ -273,6 +275,11 @@ export class TurnAssembler {
       }
     }
     return undefined;
+  }
+
+  /** Whether `sessionID` has an execution in progress. */
+  isOpen(sessionID: string): boolean {
+    return this.sessions.get(sessionID)?.open !== undefined;
   }
 
   private close(s: SessionState, turn: Turn | undefined, terminal: Terminal): Turn | undefined {

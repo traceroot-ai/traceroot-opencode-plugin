@@ -99,6 +99,16 @@ describe("TurnAssembler", () => {
     expect(step.tokens?.output).toBe(6);
   });
 
+  it("keeps a finished step's outcome when its start event is delivered again", () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    const started = e.stepStarted("m");
+    for (const ev of [e.started(), started, e.stepEnded("m"), started]) a.handle(ev);
+    const step = a.handle(e.succeeded())!.steps.get("m")!;
+    expect(step.endedAt).toBeDefined();
+    expect(step.tokens?.output).toBe(6);
+  });
+
   it("ignores events outside an execution and events without a session", () => {
     const e = new Events();
     const a = new TurnAssembler();

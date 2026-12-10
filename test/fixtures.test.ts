@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { describe, expect, it } from "vitest";
-import type { HostEvent } from "../src/host.js";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { Destination } from "../src/config.js";
+import { Sender } from "../src/export.js";
+import type { HostContext, HostEvent } from "../src/host.js";
+import { Logger } from "../src/log.js";
+import { Capture } from "../src/registry.js";
 import { buildSpans } from "../src/spans.js";
 import { type Turn, TurnAssembler } from "../src/turns.js";
 
@@ -21,6 +26,27 @@ function turnsOf(events: HostEvent[]): Turn[] {
 const count = (events: HostEvent[], type: string) => events.filter((e) => e.type === type).length;
 
 describe("recorded OpenCode 2.5.0 sessions", () => {
+  it("are captured once per execution with their directory's settings", () => {
+    const events = fixture("session-read-edit-read");
+    for (const captureContent of [true, false]) {
+      const sent: ReadableSpan[][] = [];
+      const sender = new (class extends Sender {
+        override enqueue(_d: Destination, _t: string, spans: ReadableSpan[]) { return sent.push(spans) > 0; }
+      })(new Logger(() => {}));
+      const env = { TRACE_TO_TRACEROOT: "true", TRACEROOT_API_KEY: "k" };
+      const capture = new Capture(env, new Logger(() => {}), sender);
+      const context: HostContext = {
+        app: { version: "2.5.0" }, location: { directory: "/home/user/project" }, options: { captureContent },
+        event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
+      };
+      capture.register(context);
+      for (const e of events) capture.handle(e);
+      expect(sent).toHaveLength(count(events, "session.execution.started"));
+      const text = JSON.stringify(sent.flat().map((s) => s.attributes["traceroot.span.input"] ?? null));
+      expect(text.includes("notes.txt")).toBe(captureContent);
+    }
+  });
+
   it("maps a three-turn read and edit session", () => {
     const events = fixture("session-read-edit-read");
     const turns = turnsOf(events);

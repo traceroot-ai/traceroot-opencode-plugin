@@ -214,6 +214,35 @@ describe("Capture", () => {
     expect(contentOf(sender.sent[0]!.spans)).not.toContain("SENTINEL-K");
   });
 
+  it("uses the directory a turn runs in when its session.moved was missed", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a", { captureContent: true }).context);
+    capture.register(fakeContext("/b", { captureContent: false }).context);
+    capture.register(fakeContext("/c", { enabled: false }).context);
+    const e = new Events("ses_x", "/a");
+    for (const ev of [e.created(), ...e.readTurn("SENTINEL-1", "m1", "s1")]) capture.handle(ev);
+    e.directory = "/b"; // moved without the plugin seeing session.moved
+    for (const ev of e.readTurn("SENTINEL-2", "m2", "s2")) capture.handle(ev);
+    e.directory = "/c";
+    for (const ev of e.readTurn("SENTINEL-3", "m3", "s3")) capture.handle(ev);
+    expect(sender.sent).toHaveLength(2);
+    expect(contentOf(sender.sent[1]!.spans)).not.toContain("SENTINEL-2");
+  });
+
+  it("uses the directory a turn runs in when the first event seen came from another session's run", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a", { captureContent: true }).context);
+    capture.register(fakeContext("/b", { captureContent: false }).context);
+    const e = new Events("ses_y", "/b");
+    const [enqueued, ...rest] = e.readTurn("SENTINEL-Y");
+    capture.handle({ ...enqueued!, location: { directory: "/a" } });
+    for (const ev of rest) capture.handle(ev);
+    expect(sender.sent).toHaveLength(1);
+    expect(contentOf(sender.sent[0]!.spans)).not.toContain("SENTINEL-Y");
+  });
+
   it("subscribes again at once when OpenCode ends the event stream, and paces repeats", async () => {
     const sender = new RecordingSender();
     const lines: string[] = [];
