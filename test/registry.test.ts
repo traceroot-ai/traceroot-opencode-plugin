@@ -244,19 +244,64 @@ describe("Capture", () => {
     await cleaning;
   });
 
-  it("does not send an open turn again at a later cleanup when nothing happened since", async () => {
+  describe("a turn that ends during the last cleanup, with a capture set up meanwhile", () => {
+    async function run(target: Record<string, unknown>, deliver: "after-setup" | "queued-before-setup") {
+      const state = new CaptureState();
+      let release = () => {};
+      class HeldSender extends RecordingSender {
+        override async shutdown(): Promise<void> {
+          await new Promise<void>((r) => (release = r));
+        }
+      }
+      const before = new Capture(env, new Logger(() => {}), new HeldSender(), Date.now, () => {}, state);
+      const a = fakeContext("/a");
+      const clean = before.register(a.context);
+      const e = new Events("ses_meanwhile", "/a");
+      for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a.live()[0]!.push(ev);
+      await tick();
+      const cleaning = clean();
+      await tick();
+      const end = [e.text("s", "done"), e.stepEnded("s"), e.succeeded()];
+      const second = new RecordingSender();
+      const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
+      if (deliver === "queued-before-setup") for (const ev of end) a.live()[0]!.push(ev);
+      after.register(fakeContext("/b", target).context);
+      if (deliver === "after-setup") for (const ev of end) a.live()[0]!.push(ev);
+      await tick();
+      release();
+      await cleaning;
+      return second.sent;
+    }
+
+    it("is sent by that capture when its directory does not trace", async () => {
+      const sent = await run({ enabled: false }, "after-setup");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
+    });
+
+    it("is sent by that capture when its last events were already queued for the old one", async () => {
+      expect(await run({}, "queued-before-setup")).toHaveLength(1);
+    });
+  });
+
+  it("sends an unchanged open turn again at a later cleanup, with the same end", async () => {
+    // The earlier interrupted version may not have been delivered; a later end would lengthen the turn.
     const state = new CaptureState();
     const one = new RecordingSender();
-    const c1 = new Capture(env, new Logger(() => {}), one, Date.now, () => {}, state);
+    let now = 1_800_000_010_000;
+    const c1 = new Capture(env, new Logger(() => {}), one, () => now, () => {}, state);
     const clean1 = c1.register(fakeContext("/a").context);
     const e = new Events("ses_idle", "/a");
     for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) c1.handle(ev);
     await clean1();
+    now += 60_000;
     const two = new RecordingSender();
-    const c2 = new Capture(env, new Logger(() => {}), two, Date.now, () => {}, state);
+    const c2 = new Capture(env, new Logger(() => {}), two, () => now, () => {}, state);
     await c2.register(fakeContext("/a").context)();
     expect(one.sent).toHaveLength(1);
-    expect(two.sent).toHaveLength(0);
+    expect(two.sent).toHaveLength(1);
+    expect(two.sent[0]!.traceId).toBe(one.sent[0]!.traceId);
+    expect(two.sent[0]!.spans[0]!.endTime).toEqual(one.sent[0]!.spans[0]!.endTime);
   });
 
   it("learns a session's directory from session.created", () => {

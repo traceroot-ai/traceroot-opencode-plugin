@@ -90,9 +90,9 @@ type SessionState = {
   waiting: string[];
   /** Tool names seen before their call event, by step and call id. */
   toolNames: Map<string, string>;
-  /** Events seen for this session, and that count when its open execution was last sent as interim. */
+  /** Events seen for this session, and that count and the end of its open execution's last interim version. */
   events: number;
-  interimAt?: number;
+  interim?: { events: number; at: number };
 };
 
 // Bounds on what one session keeps between events. Prompts waiting for delivery
@@ -306,15 +306,15 @@ export class TurnAssembler {
    * The executions stay open: if the process keeps running (OpenCode reloads the
    * plugin when its options change), they go on and are sent again when they end,
    * under the same ids, which replaces this interim version. An execution with no
-   * event since its last interim version is left out: sending it again would only
-   * move its end.
+   * event since its last interim version keeps that version's end, so sending it
+   * again (the last one may not have been delivered) does not lengthen it.
    */
   openTurnsEndedAt(at: number): Turn[] {
     const turns: Turn[] = [];
     for (const s of this.sessions.values()) {
-      if (!s.open || s.interimAt === s.events) continue;
-      s.interimAt = s.events;
-      turns.push({ ...s.open, terminal: { kind: "interrupted", at, reason: "shutdown", synthesized: true } });
+      if (!s.open) continue;
+      if (s.interim?.events !== s.events) s.interim = { events: s.events, at };
+      turns.push({ ...s.open, terminal: { kind: "interrupted", at: s.interim.at, reason: "shutdown", synthesized: true } });
     }
     return turns;
   }

@@ -75,15 +75,15 @@ describe("TurnAssembler", () => {
     expect(a.openTurnsEndedAt(43)).toHaveLength(0);
   });
 
-  it("leaves an open execution out of the next interim when nothing happened since the last one", () => {
+  it("keeps an open execution's interim end while nothing happens to it", () => {
     const e = new Events();
     const a = new TurnAssembler();
     a.handle(e.started());
     a.handle(e.stepStarted("m"));
-    expect(a.openTurnsEndedAt(1)).toHaveLength(1);
-    expect(a.openTurnsEndedAt(2)).toHaveLength(0);
+    expect(a.openTurnsEndedAt(1)[0]!.terminal!.at).toBe(1);
+    expect(a.openTurnsEndedAt(2)[0]!.terminal!.at).toBe(1);
     a.handle(e.text("m", "more"));
-    expect(a.openTurnsEndedAt(3)).toHaveLength(1);
+    expect(a.openTurnsEndedAt(3)[0]!.terminal!.at).toBe(3);
   });
 
   it("keeps two calls that reuse one call id in different steps", () => {

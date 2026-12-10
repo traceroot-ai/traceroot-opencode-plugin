@@ -77,16 +77,16 @@ describe("plugin entry", () => {
     expect(sentB[0]!.at).toBeGreaterThanOrEqual(heldAborted);
   }, 10_000);
 
-  it("sends after every earlier cleanup's requests, also when the cleanup in between had nothing to send", async () => {
+  it("sends a turn's complete version after every earlier cleanup's interrupted versions", async () => {
     process.env = { ...saved, TRACE_TO_TRACEROOT: "true", TRACEROOT_API_KEY: "k", TRACEROOT_HOST_URL: "http://traceroot.test" };
     const requests: Array<{ at: number; complete: boolean }> = [];
-    let heldAborted = 0;
+    const aborted: number[] = [];
     vi.stubGlobal("fetch", (_url: string, init: { body: Uint8Array; signal: AbortSignal }) => {
       const complete = !Buffer.from(init.body).includes(Buffer.from("interrupted: shutdown"));
       requests.push({ at: Date.now(), complete });
-      // TraceRoot holds the interim version open until the first cleanup's deadline aborts it.
+      // TraceRoot holds every interrupted version open until its cleanup's deadline aborts it.
       if (!complete) return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => {
-        heldAborted = Date.now();
+        aborted.push(Date.now());
         reject(new DOMException("aborted", "AbortError"));
       }));
       return Promise.resolve(new Response(null, { status: 200 }));
@@ -98,19 +98,19 @@ describe("plugin entry", () => {
     const t = new Events("ses_t", "/a");
     a.push([t.enqueued("m", "hi"), t.started(), t.delivered("m"), t.stepStarted("s")]);
     await tick();
-    const flushA = cleanA(); // sends the interim version, held open
+    const flushA = cleanA(); // sends the interrupted version, held open
     await tick(30);
-    const b = context("/a");
-    await plugin.setup(b.ctx)(); // the turn has not changed since: nothing to send
+    const flushB = plugin.setup(context("/a").ctx)(); // the turn is unchanged: the same version again
+    await tick(30);
     const c = context("/a");
     const cleanC = plugin.setup(c.ctx);
     c.push([t.text("s", "done"), t.stepEnded("s"), t.succeeded()]);
-    await flushA;
+    await Promise.all([flushA, flushB]);
     await tick(50);
     await cleanC();
 
-    expect(requests.map((r) => r.complete)).toEqual([false, true]);
-    expect(heldAborted).toBeGreaterThan(0);
-    expect(requests[1]!.at).toBeGreaterThanOrEqual(heldAborted);
+    expect(requests.map((r) => r.complete)).toEqual([false, false, true]);
+    expect(aborted).toHaveLength(2);
+    expect(requests[2]!.at).toBeGreaterThanOrEqual(Math.max(...aborted));
   }, 10_000);
 });

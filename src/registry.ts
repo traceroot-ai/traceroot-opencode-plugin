@@ -53,8 +53,8 @@ export class CaptureState {
   readonly late: Turn[] = [];
   /** The OpenCode version, from the last plugin instance set up. */
   hostVersion?: string;
-  /** The capture created last; a retired one handles events only until a newer one exists. */
-  latest?: object;
+  /** The capture created last: a retired capture hands the turns it completes to it. */
+  latest?: Capture;
 }
 
 /**
@@ -186,8 +186,6 @@ export class Capture {
   handle(event: HostEvent): void {
     try {
       const { sessions } = this.state;
-      // A retired capture leaves events to a newer one, which receives them all too.
-      if (this.flushed && this.state.latest !== this) return;
       if (!event || typeof event.id !== "string" || !this.state.seen.add(event.id)) return;
       const data = event.data as { sessionID?: unknown; location?: HostLocation } | undefined;
       const sessionID = data?.sessionID;
@@ -209,11 +207,14 @@ export class Capture {
       const open = typeof sessionID === "string" ? this.state.turns.openTurn(sessionID) : undefined;
       if (ownRun && location && open) this.noteDirectory(open, locationKey(location));
       if (!turn) return;
-      if (!this.flushed) {
-        this.export(turn);
+      // A capture sending its last requests hands the turn to a newer capture, whose sends start
+      // after these, so the turn's complete version follows its interim one. Without a newer
+      // capture yet (OpenCode sets the plugin up again only after this cleanup returns), the
+      // next one sends it.
+      const owner = this.flushed ? this.state.latest : this;
+      if (owner && !owner.flushed) {
+        owner.export(turn);
       } else {
-        // This capture is sending its last requests. OpenCode sets the plugin up again only after
-        // that, so the next capture sends this turn, after this capture's interim version of it.
         if (this.state.late.length >= MAX_LATE_TURNS) this.state.late.shift();
         this.state.late.push(turn);
         this.log.debug(`turn in session ${turn.sessionID} ended during shutdown; it is sent if the plugin is set up again`);
