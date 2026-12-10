@@ -256,10 +256,10 @@ describe("Capture", () => {
         for (const ev of [enqueued, e.started(), e.delivered("m")]) capture.handle(ev);
         capture.handle(e.moved("/w"));
       } else {
+        // The same events with session.moved first: the result must not depend on the order.
         capture.handle(enqueued);
         capture.handle(e.started());
         capture.handle(e.moved("/w"));
-        // OpenCode delivers the move's inbox item with the directory the session left.
         capture.handle({ ...e.delivered("m"), location: { directory: "/a" } });
       }
       for (const ev of [e.stepStarted("s"), e.text("s", "SENTINEL-TEXT"), e.stepEnded("s"), e.succeeded()]) capture.handle(ev);
@@ -283,6 +283,47 @@ describe("Capture", () => {
     it("keeps its settings when it stays in one directory", () => {
       const sent = run("moved-mid-turn", { captureContent: true });
       expect(contentOf(sent[0]!.spans)).toContain("SENTINEL-TEXT");
+    });
+
+    it("is sent with the new directory's settings when the plugin is set up there after the move", () => {
+      // OpenCode starts the destination's plugins in the background, so session.moved can come first.
+      for (const target of [{ captureContent: true }, { captureContent: false }]) {
+        const sender = new RecordingSender();
+        const capture = new Capture(env, new Logger(() => {}), sender);
+        capture.register(fakeContext("/a", { captureContent: true }).context);
+        const e = new Events("ses_late", "/a");
+        for (const ev of [e.created(), e.enqueued("m", "SENTINEL-PROMPT"), e.started(), e.delivered("m"), e.moved("/w")]) capture.handle(ev);
+        capture.register(fakeContext("/w", target).context);
+        for (const ev of [e.stepStarted("s"), e.text("s", "SENTINEL-TEXT"), e.stepEnded("s"), e.succeeded()]) capture.handle(ev);
+        expect(sender.sent).toHaveLength(1);
+        expect(contentOf(sender.sent[0]!.spans).includes("SENTINEL")).toBe(target.captureContent);
+      }
+    });
+
+    it("is not sent when it started where the plugin does not run", () => {
+      const sender = new RecordingSender();
+      const capture = new Capture(env, new Logger(() => {}), sender);
+      capture.register(fakeContext("/w", { captureContent: true }).context);
+      const e = new Events("ses_untraced", "/u");
+      for (const ev of [e.created(), e.enqueued("m", "SENTINEL-PROMPT"), e.started(), e.delivered("m"), e.moved("/w")]) capture.handle(ev);
+      for (const ev of [e.stepStarted("s"), e.text("s", "SENTINEL-TEXT"), e.stepEnded("s"), e.succeeded()]) capture.handle(ev);
+      expect(sender.sent).toHaveLength(0);
+    });
+
+    it("is sent when a reload's outgoing capture sees the move", async () => {
+      const state = new CaptureState();
+      const before = new Capture(env, new Logger(() => {}), new RecordingSender(), Date.now, () => {}, state);
+      const cleanA = before.register(fakeContext("/a").context);
+      const e = new Events("ses_reload", "/a");
+      for (const ev of [e.created(), e.enqueued("m", "hi"), e.started(), e.delivered("m")]) before.handle(ev);
+      await cleanA();
+      before.handle(e.moved("/w")); // in flight on the outgoing capture
+      const sender = new RecordingSender();
+      const after = new Capture(env, new Logger(() => {}), sender, Date.now, () => {}, state);
+      after.register(fakeContext("/a").context);
+      after.register(fakeContext("/w").context);
+      for (const ev of [e.stepStarted("s"), e.stepEnded("s"), e.succeeded()]) after.handle(ev);
+      expect(sender.sent).toHaveLength(1);
     });
   });
 

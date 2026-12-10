@@ -20,8 +20,11 @@ const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
 
 type Instance = { context: HostContext; key: string };
-/** A running turn's settings and the directories they were taken from. */
-type TurnSettings = { settings: Settings; keys: Set<string> };
+/**
+ * A running turn's settings, merged (strictest wins) from each directory it has run in where
+ * the plugin was running, and the directories it ran in where the plugin was not running yet.
+ */
+type TurnSettings = { settings?: Settings; settled: Set<string>; pending: Set<string> };
 type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController; endedAt?: number };
 
 export const locationKey = (location: HostLocation): string => `${location.directory}\u0000${location.workspaceID ?? ""}`;
@@ -208,9 +211,7 @@ export class Capture {
       const turn = this.state.turns.handle(event);
       if (typeof sessionID === "string") {
         if (event.type === "session.execution.started") snapshots.delete(sessionID);
-        else if (ownRun && location && this.state.turns.isOpen(sessionID)) {
-          this.fixSettings(sessionID, locationKey(location), event.type === "session.moved");
-        }
+        else if (ownRun && location && this.state.turns.isOpen(sessionID)) this.noteDirectory(sessionID, locationKey(location));
       }
       if (turn) this.export(turn);
     } catch (error) {
@@ -219,35 +220,56 @@ export class Capture {
   }
 
   /**
-   * Fixes a running turn's settings from the directories it runs in. The first is named by the
-   * turn's first event from the session's own run (execution.started names none, and an enqueued
-   * inbox item can name another run's directory). If the session moves while the turn runs, the
-   * turn gets the strictest of every directory it ran in; moving where the plugin does not run
-   * turns it off. A settings change within one directory applies from the next turn.
+   * Records a directory a running turn runs in, as named by an event from the session's own run
+   * (execution.started names none, and an enqueued inbox item can name another run's directory).
+   * Each directory's settings are read once, as soon as the plugin runs there (OpenCode can set
+   * the plugin up in a session's new directory after the move), and the turn gets the strictest
+   * of them. A settings change within one directory therefore applies from the next turn.
    */
-  private fixSettings(sessionID: string, key: string, moved: boolean): void {
+  private noteDirectory(sessionID: string, key: string): void {
     const { snapshots } = this.state;
-    const current = snapshots.get(sessionID);
-    if (current?.keys.has(key)) return;
-    let settings = this.settingsFor(key);
-    if (!settings) {
-      // No live instance there right now: a move there stops the turn; otherwise a later event decides.
-      if (!moved) return;
-      settings = { ...(current?.settings ?? resolveSettings(this.env, [], false)), enabled: false };
+    let entry = snapshots.get(sessionID);
+    if (entry?.settled.has(key)) return;
+    if (!entry) {
+      if (snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
+      entry = { settled: new Set(), pending: new Set() };
+      snapshots.set(sessionID, entry);
     }
-    if (!current && snapshots.size >= MAX_SESSIONS) snapshots.delete(snapshots.keys().next().value as string);
-    snapshots.set(sessionID, {
-      settings: current ? strictest(current.settings, settings) : settings,
-      keys: new Set([...(current?.keys ?? []), key]),
-    });
+    this.settle(entry, key);
+  }
+
+  private settle(entry: TurnSettings, key: string): void {
+    const settings = this.settingsFor(key);
+    if (!settings) {
+      entry.pending.add(key);
+      return;
+    }
+    entry.pending.delete(key);
+    entry.settled.add(key);
+    entry.settings = entry.settings ? strictest(entry.settings, settings) : settings;
+  }
+
+  /**
+   * The settings a finished turn is captured with, or undefined when it is not captured: a turn
+   * that ran in a directory where the plugin still does not run is not captured at all.
+   */
+  private settingsOf(turn: Turn): Settings | undefined {
+    const entry = this.state.snapshots.get(turn.sessionID);
+    if (entry) {
+      for (const key of [...entry.pending]) this.settle(entry, key);
+      if (entry.pending.size > 0) return undefined;
+      if (entry.settings) return entry.settings;
+    }
+    const key = this.state.sessions.get(turn.sessionID);
+    return key ? this.settingsFor(key) : undefined;
   }
 
   private export(turn: Turn): void {
     const key = this.state.sessions.get(turn.sessionID);
-    const settings = this.state.snapshots.get(turn.sessionID)?.settings ?? (key ? this.settingsFor(key) : undefined);
+    const settings = this.settingsOf(turn);
     if (turn.terminal?.kind !== "interrupted" || !turn.terminal.synthesized) this.state.snapshots.delete(turn.sessionID);
     if (!settings) {
-      this.log.debug(`turn in session ${turn.sessionID} not captured: its directory is unknown`);
+      this.log.debug(`turn in session ${turn.sessionID} not captured: the plugin does not run in its directory`);
       return;
     }
     if (!settings.enabled || !this.destination) {
