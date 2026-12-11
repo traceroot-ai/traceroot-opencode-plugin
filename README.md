@@ -114,7 +114,7 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
 Any of these stops tracing:
 
 - Set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn tracing back on.
-- Set `"enabled": false` in the plugin's options in your global `opencode.json`. The running service applies it to the next turn. It does not apply in a project whose own `opencode.json` lists the plugin (see [Settings](#settings)).
+- Set `"enabled": false` in the plugin's options in your global `opencode.json`. The running service applies it from the next turn: a turn already running is still sent when it ends. It does not apply in a project whose own `opencode.json` lists the plugin (see [Settings](#settings)).
 - Uninstall the plugin.
 
 ## Uninstall

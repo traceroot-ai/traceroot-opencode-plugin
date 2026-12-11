@@ -133,14 +133,20 @@ export class Capture {
     return resolveSettings(this.env, options, this.destination !== undefined);
   }
 
-  /** Subscribes a directory when it captures, and unsubscribes it when it no longer does. */
+  /**
+   * Subscribes a directory when it captures, and unsubscribes it when it no longer does. A turn
+   * that started there with tracing on is captured to its end, so the directory keeps its
+   * subscription until that turn ends even when tracing is turned off for it meanwhile.
+   */
   private refresh(key: string): void {
     const place = this.places.get(key);
     if (!place) return;
     const settings = this.settingsFor(key);
     this.log.debugEnabled ||= settings?.debug ?? false;
-    if (settings?.enabled && !place.subscriber) this.subscribe(place);
-    else if (!settings?.enabled && place.subscriber) this.unsubscribe(place);
+    const listen = settings?.enabled === true
+      || this.state.turns.openTurns().some((turn) => turn.directories?.settings?.enabled && turn.directories.settled.has(key));
+    if (listen && !place.subscriber) this.subscribe(place);
+    else if (!listen && place.subscriber) this.unsubscribe(place);
   }
 
   private subscribe(place: Place): void {
@@ -207,17 +213,21 @@ export class Capture {
       const open = typeof sessionID === "string" ? this.state.turns.openTurn(sessionID) : undefined;
       if (ownRun && location && open) this.noteDirectory(open, locationKey(location));
       if (!turn) return;
+      if (!this.flushed) {
+        this.complete(turn);
+        return;
+      }
       // A capture sending its last requests hands the turn to a newer capture, whose sends start
       // after these, so the turn's complete version follows its interim one. Without a newer
-      // capture yet (OpenCode sets the plugin up again only after this cleanup returns), the
-      // next one sends it.
-      const owner = this.flushed ? this.state.latest : this;
-      if (owner && !owner.flushed) {
-        owner.export(turn);
+      // capture that runs in the turn's directories yet (OpenCode sets the plugin up again only
+      // after this cleanup returns), the next capture set up there sends it.
+      const latest = this.state.latest;
+      if (latest && !latest.flushed && latest.settingsOf(turn)) {
+        latest.complete(turn);
       } else {
         if (this.state.late.length >= MAX_LATE_TURNS) this.state.late.shift();
         this.state.late.push(turn);
-        this.log.debug(`turn in session ${turn.sessionID} ended during shutdown; it is sent if the plugin is set up again`);
+        this.log.debug(`turn in session ${turn.sessionID} ended during shutdown; it is sent once the plugin is set up again in its directory`);
       }
     } catch (error) {
       this.log.warn("handle", `could not handle an OpenCode event (${error instanceof Error ? error.name : "unknown"})`);
@@ -265,12 +275,16 @@ export class Capture {
   /** Sends the turns that ended while the previous capture was closing (see handle). */
   private sendLate(): void {
     for (const turn of this.state.late.splice(0)) {
-      const entry = turn.directories;
-      if (entry) for (const key of [...entry.pending]) this.settle(entry, key);
-      // One that also ran in a directory where the plugin is not set up again yet waits for it.
-      if (entry?.pending.size) this.state.late.push(turn);
-      else this.export(turn);
+      // One that ran in a directory where the plugin is not set up again yet waits for it.
+      if (this.settingsOf(turn)) this.complete(turn);
+      else this.state.late.push(turn);
     }
+  }
+
+  /** Sends a turn that ended, and unsubscribes a directory that only listened for it (see refresh). */
+  private complete(turn: Turn): void {
+    this.export(turn);
+    for (const key of turn.directories?.settled ?? []) this.refresh(key);
   }
 
   private export(turn: Turn): void {

@@ -304,6 +304,67 @@ describe("Capture", () => {
     expect(two.sent[0]!.spans[0]!.endTime).toEqual(one.sent[0]!.spans[0]!.endTime);
   });
 
+  it("captures a running turn to its end when a reload turns tracing off for its directory, then stops listening there", async () => {
+    const state = new CaptureState();
+    const one = new RecordingSender();
+    const c1 = new Capture(env, new Logger(() => {}), one, Date.now, () => {}, state);
+    const a1 = fakeContext("/a");
+    const clean1 = c1.register(a1.context);
+    const e = new Events("ses_off", "/a");
+    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a1.live()[0]!.push(ev);
+    await tick();
+    await clean1();
+    expect(one.sent).toHaveLength(1);
+
+    const two = new RecordingSender();
+    const c2 = new Capture(env, new Logger(() => {}), two, Date.now, () => {}, state);
+    const a2 = fakeContext("/a", { enabled: false });
+    const clean2 = c2.register(a2.context);
+    expect(a2.live()).toHaveLength(1);
+    for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) a2.live()[0]!.push(ev);
+    await tick();
+    expect(two.sent).toHaveLength(1);
+    expect(two.sent[0]!.traceId).toBe(one.sent[0]!.traceId);
+    expect(two.sent[0]!.spans[0]!.status.message).toBeUndefined();
+    expect(two.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
+    expect(a2.live()).toHaveLength(0);
+    // The next turn there is not captured, and nothing is sent again at the next cleanup.
+    for (const ev of e.readTurn("next", "m2")) c2.handle(ev);
+    await clean2();
+    expect(two.sent).toHaveLength(1);
+  });
+
+  it("keeps a turn that ends during the last cleanup until the plugin is set up again in its directory", async () => {
+    // The execution has no event naming a directory: the session's directory decides, and a capture
+    // set up meanwhile for another directory does not run there yet.
+    const state = new CaptureState();
+    let release = () => {};
+    class HeldSender extends RecordingSender {
+      override async shutdown(): Promise<void> {
+        await new Promise<void>((r) => (release = r));
+      }
+    }
+    const before = new Capture(env, new Logger(() => {}), new HeldSender(), Date.now, () => {}, state);
+    const a = fakeContext("/a");
+    const clean = before.register(a.context);
+    const e = new Events("ses_unlocated", "/a");
+    a.live()[0]!.push(e.created());
+    await tick();
+    const cleaning = clean();
+    await tick();
+    const second = new RecordingSender();
+    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
+    after.register(fakeContext("/b").context);
+    for (const ev of [e.started(), e.interrupted("user")]) a.live()[0]!.push(ev);
+    await tick();
+    release();
+    await cleaning;
+    expect(second.sent).toHaveLength(0);
+    after.register(fakeContext("/a").context);
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]!.spans[0]!.status.message).toBe("interrupted: user");
+  });
+
   it("learns a session's directory from session.created", () => {
     const sender = new RecordingSender();
     const capture = new Capture(env, new Logger(() => {}), sender);

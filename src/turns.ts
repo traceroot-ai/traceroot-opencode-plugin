@@ -293,6 +293,13 @@ export class TurnAssembler {
     return this.sessions.get(sessionID)?.open;
   }
 
+  /** Every execution in progress. */
+  openTurns(): Turn[] {
+    const turns: Turn[] = [];
+    for (const s of this.sessions.values()) if (s.open) turns.push(s.open);
+    return turns;
+  }
+
   private close(s: SessionState, turn: Turn | undefined, terminal: Terminal): Turn | undefined {
     if (!turn) return undefined;
     turn.terminal = terminal;
