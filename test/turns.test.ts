@@ -30,14 +30,14 @@ describe("TurnAssembler", () => {
     expect(second!.prompts).toEqual(["two"]);
   });
 
-  it("gives a prompt delivered between executions to the next one", () => {
+  it("leaves a prompt delivered into an execution whose start it missed out of the next turn", () => {
+    // Tracing turned on while an execution runs: OpenCode delivers a prompt only inside one.
     const e = new Events();
     const a = new TurnAssembler();
-    a.handle(e.enqueued("q", "queued prompt"));
-    a.handle(e.delivered("q"));
-    a.handle(e.started());
-    const turn = a.handle(e.succeeded());
-    expect(turn!.prompts).toEqual(["queued prompt"]);
+    const missed = [e.enqueued("q", "into the running turn"), e.delivered("q"), e.stepEnded("s"), e.succeeded()];
+    expect(run(missed, a)).toEqual([]);
+    const [next] = run(e.readTurn("next prompt", "m2"), a);
+    expect(next!.prompts).toEqual(["next prompt"]);
   });
 
   it("records failure and interruption", () => {

@@ -86,8 +86,6 @@ export const SUBSCRIBED_TYPES = [
 type SessionState = {
   open?: Turn;
   inbox: Map<string, string>;
-  /** Prompts delivered while no execution was open; they belong to the next one. */
-  waiting: string[];
   /** Tool names seen before their call event, by step and call id. */
   toolNames: Map<string, string>;
   /** Events seen for this session, and that count and the end of its open execution's last interim version. */
@@ -143,7 +141,7 @@ export class TurnAssembler {
     let s = this.sessions.get(id);
     if (!s) {
       if (this.sessions.size >= MAX_SESSIONS) this.evictIdle();
-      s = { inbox: new Map(), waiting: [], toolNames: new Map(), events: 0 };
+      s = { inbox: new Map(), toolNames: new Map(), events: 0 };
       this.sessions.set(id, s);
     }
     return s;
@@ -183,15 +181,15 @@ export class TurnAssembler {
         const inboxID = str(data.inboxID);
         const text = inboxID ? s.inbox.get(inboxID) : undefined;
         if (inboxID) s.inbox.delete(inboxID);
-        if (text === undefined) return undefined;
-        if (turn) turn.prompts.push(text);
-        else s.waiting.push(text);
+        // OpenCode delivers prompts only inside an execution. Without an open turn, this one's start
+        // was missed (tracing was turned on while it ran), so it is not captured, nor is its prompt.
+        if (text !== undefined) turn?.prompts.push(text);
         return undefined;
       }
       case "session.execution.started": {
         const key = event.durable ? String(event.durable.seq) : event.id;
         s.open = {
-          sessionID, key, startedAt: at, prompts: s.waiting.splice(0), steps: new Map(), tools: new Map(),
+          sessionID, key, startedAt: at, prompts: [], steps: new Map(), tools: new Map(),
         };
         return undefined;
       }
