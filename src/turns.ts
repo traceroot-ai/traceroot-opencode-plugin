@@ -298,6 +298,14 @@ export class TurnAssembler {
     return turns;
   }
 
+  /** Forgets every execution in progress, when their ends may have been missed. */
+  forgetOpenTurns(): void {
+    for (const s of this.sessions.values()) {
+      s.open = undefined;
+      s.toolNames.clear();
+    }
+  }
+
   private close(s: SessionState, turn: Turn | undefined, terminal: Terminal): Turn | undefined {
     if (!turn) return undefined;
     turn.terminal = terminal;

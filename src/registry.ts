@@ -16,6 +16,12 @@ export const SHUTDOWN_BUDGET_MS = 2_000;
 export const RESUBSCRIBE_DELAY_MS = 250;
 const RESUBSCRIBE_WINDOW_MS = 1_000;
 
+/**
+ * A reload subscribes again within milliseconds. After a longer silence, the ends of running turns
+ * may have been missed, for example because the plugin was removed and added back.
+ */
+const MAX_SILENCE_MS = 1_000;
+
 const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
 const MAX_LATE_TURNS = 64;
@@ -51,6 +57,9 @@ export class CaptureState {
   readonly turns = new TurnAssembler();
   /** Turns that ended while a capture was sending its last requests; the next capture sends them. */
   readonly late: Turn[] = [];
+  /** Open event subscriptions (each one delivers every directory's events), and when the last one closed. */
+  listening = 0;
+  silentSince?: number;
   /** The OpenCode version, from the last plugin instance set up. */
   hostVersion?: string;
   /** The capture created last: a retired capture hands the turns it completes to it. */
@@ -143,10 +152,21 @@ export class Capture {
     if (!place) return;
     const settings = this.settingsFor(key);
     this.log.debugEnabled ||= settings?.debug ?? false;
+    this.forgetUnheardTurns();
     const listen = settings?.enabled === true
       || this.state.turns.openTurns().some((turn) => turn.directories?.settings?.enabled && turn.directories.settled.has(key));
     if (listen && !place.subscriber) this.subscribe(place);
     else if (!listen && place.subscriber) this.unsubscribe(place);
+  }
+
+  /**
+   * Forgets the running turns after a silence. Otherwise a turn whose end was missed would take the
+   * events of the session's next one. A version already sent stays as it is, marked interrupted.
+   */
+  private forgetUnheardTurns(): void {
+    const { listening, silentSince, turns } = this.state;
+    if (listening > 0 || silentSince === undefined || this.now() - silentSince <= MAX_SILENCE_MS) return;
+    turns.forgetOpenTurns();
   }
 
   private subscribe(place: Place): void {
@@ -155,6 +175,7 @@ export class Capture {
     const stop = new AbortController();
     place.subscriber = instance;
     place.stop = stop;
+    this.state.listening += 1;
     void (async () => {
       let reason = "closed";
       try {
@@ -172,8 +193,7 @@ export class Capture {
       const now = this.now();
       const repeated = place.endedAt !== undefined && now - place.endedAt < RESUBSCRIBE_WINDOW_MS;
       place.endedAt = now;
-      place.subscriber = undefined;
-      place.stop = undefined;
+      this.subscriptionClosed(place);
       const timer = setTimeout(() => {
         // Not when the place is gone, and not while the capture is closing (no live instance there).
         if (this.places.get(place.key) === place) this.refresh(place.key);
@@ -183,9 +203,16 @@ export class Capture {
   }
 
   private unsubscribe(place: Place): void {
-    place.stop?.abort();
+    if (!place.stop) return;
+    place.stop.abort();
+    this.subscriptionClosed(place);
+  }
+
+  private subscriptionClosed(place: Place): void {
     place.subscriber = undefined;
     place.stop = undefined;
+    this.state.listening -= 1;
+    if (this.state.listening === 0) this.state.silentSince = this.now();
   }
 
   /** Handles one host event. Never throws: tracing must not disturb the host. */
@@ -313,6 +340,7 @@ export class Capture {
   }
 
   private async flush(started: number): Promise<void> {
+    this.forgetUnheardTurns();
     for (const turn of this.state.turns.openTurnsEndedAt(this.now())) this.export(turn);
     this.log.debug(`shutdown started: ${this.sender.pending} trace(s) to send within ${SHUTDOWN_BUDGET_MS} ms`);
     await this.sender.shutdown(started + SHUTDOWN_BUDGET_MS);

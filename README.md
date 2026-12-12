@@ -77,7 +77,7 @@ Settings apply per directory: one OpenCode service can serve several projects, a
 
 A project's `opencode.json` that lists the plugin replaces the plugin's entry in your global `opencode.json`, options included, so your global plugin options do not apply in that project. To keep tracing or content capture off everywhere, set it in the environment (`TRACE_TO_TRACEROOT=false` or `TRACEROOT_OPENCODE_CAPTURE_CONTENT=false`), which a repository cannot override.
 
-When you change the options, the running service applies them from the next turn: a turn already running keeps the settings it started with.
+When you change the options, the running service applies them from the next turn. A turn already running keeps the settings it started with, and messages you send or queue while it runs are part of it. To apply a change at once, interrupt the turn first.
 
 A session moved to another directory follows that directory's settings. A turn during which it moves gets the stricter of the two directories' settings, and is not captured if the plugin is not running in both directories by the time the turn ends.
 
@@ -116,7 +116,7 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
 Any of these stops tracing:
 
 - Set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn tracing back on.
-- Set `"enabled": false` in the plugin's options in your global `opencode.json`. The running service applies it from the next turn: a turn already running is still sent, as it stands if OpenCode reloads the plugin or shuts down while it runs, and complete when it ends. It does not apply in a project whose own `opencode.json` lists the plugin (see [Settings](#settings)).
+- Set `"enabled": false` in the plugin's options in your global `opencode.json`. The running service applies it from the next turn: a turn already running is still sent, as it stands if OpenCode reloads the plugin or shuts down while it runs, and complete when it ends (unless it moves to a directory where tracing is off). It does not apply in a project whose own `opencode.json` lists the plugin (see [Settings](#settings)).
 - Uninstall the plugin.
 
 ## Uninstall

@@ -294,10 +294,11 @@ describe("Capture", () => {
     const e = new Events("ses_idle", "/a");
     for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) c1.handle(ev);
     await clean1();
-    now += 60_000;
     const two = new RecordingSender();
     const c2 = new Capture(env, new Logger(() => {}), two, () => now, () => {}, state);
-    await c2.register(fakeContext("/a").context)();
+    const clean2 = c2.register(fakeContext("/a").context);
+    now += 60_000;
+    await clean2();
     expect(one.sent).toHaveLength(1);
     expect(two.sent).toHaveLength(1);
     expect(two.sent[0]!.traceId).toBe(one.sent[0]!.traceId);
@@ -332,6 +333,54 @@ describe("Capture", () => {
     for (const ev of e.readTurn("next", "m2")) c2.handle(ev);
     await clean2();
     expect(two.sent).toHaveLength(1);
+  });
+
+  describe("a turn running when the plugin is removed, which is added back during the session's next turn", () => {
+    async function run(options: { back: Record<string, unknown>; otherDirectory?: boolean }) {
+      const state = new CaptureState();
+      let now = 1_800_000_010_000;
+      const senders: RecordingSender[] = [];
+      const capture = () => {
+        senders.push(new RecordingSender());
+        return new Capture(env, new Logger(() => {}), senders.at(-1)!, () => now, () => {}, state);
+      };
+      const before = capture();
+      // Another directory's instance, with tracing off, keeps the capture alive but does not listen.
+      const cleanOther = options.otherDirectory ? before.register(fakeContext("/b", { enabled: false }).context) : undefined;
+      const a = fakeContext("/a");
+      const clean = before.register(a.context);
+      const e = new Events("ses_removed", "/a");
+      for (const ev of [e.enqueued("m1", "one"), e.started(), e.delivered("m1"), e.stepStarted("s1")]) a.live()[0]!.push(ev);
+      await tick();
+      await clean();
+      const sentAtRemoval = senders.flatMap((s) => s.sent).length;
+
+      // Nothing listens while the first turn ends and the next one starts.
+      e.succeeded();
+      e.started();
+      now += 5_000;
+      const after = options.otherDirectory ? before : capture();
+      const back = fakeContext("/a", options.back);
+      const cleanBack = after.register(back.context);
+      const listening = back.live().length;
+      for (const ev of [e.enqueued("m3", "SECRET"), e.delivered("m3"), e.stepStarted("s2"), e.text("s2", "answer"), e.stepEnded("s2"), e.succeeded()]) after.handle(ev);
+      await cleanBack();
+      await cleanOther?.();
+      return { listening, later: senders.flatMap((s) => s.sent).slice(sentAtRemoval) };
+    }
+
+    it("does not take the next turn's events", async () => {
+      expect((await run({ back: {} })).later).toHaveLength(0);
+    });
+
+    it("keeps nothing subscribed and sends nothing when the plugin comes back with tracing off", async () => {
+      expect(await run({ back: { enabled: false } })).toEqual({ listening: 0, later: [] });
+    });
+
+    it("does not take them either while another directory keeps the plugin loaded with tracing off", async () => {
+      expect((await run({ back: {}, otherDirectory: true })).later).toHaveLength(0);
+      expect(await run({ back: { enabled: false }, otherDirectory: true })).toEqual({ listening: 0, later: [] });
+    });
   });
 
   it("keeps a turn that ends during the last cleanup until the plugin is set up again in its directory", async () => {
