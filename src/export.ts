@@ -27,7 +27,7 @@ export type SenderLimits = {
   attemptTimeoutMs: number;
   /** Delay before each retry; its length + 1 is the number of attempts. */
   retryDelaysMs: number[];
-  /** Most turns waiting to be sent, and their total size. */
+  /** Most turns waiting to be sent, and their total size. The turn being sent does not count. */
   maxQueuedTurns: number;
   maxQueuedBytes: number;
 };
@@ -65,7 +65,6 @@ const isRetryable = (status: number): boolean => status === 408 || status === 42
  */
 export class Sender {
   private readonly queue: Job[] = [];
-  private queuedBytes = 0;
   private running?: Promise<void>;
   /** The turn whose requests are being sent now. */
   private sending?: Job;
@@ -99,13 +98,10 @@ export class Sender {
     if (earlier) this.remove(earlier);
     const bytes = batches.reduce((n, b) => n + b.body.byteLength, 0);
     this.queue.push({ traceId, destination, batches, bytes, attempts: 0, due: performance.now() });
-    this.queuedBytes += bytes;
     this.enforceBound();
     this.log.debug(`queued trace ${traceId} (${spans.length} spans, ${batches.length} request(s))`);
     this.pause?.abort();
-    this.running ??= this.run().finally(() => {
-      this.running = undefined;
-    });
+    this.running ??= this.run();
     return true;
   }
 
@@ -123,6 +119,8 @@ export class Sender {
     this.pause?.abort();
     await within(done, ms);
     this.waiting.delete(idle);
+    // The tries made for this call do not count, also when it ended in the middle of one.
+    for (const job of this.queue) job.attempts = job === this.sending ? 1 : 0;
     if (this.queue.length > 0) {
       this.log.warn("flush", `${this.queue.length} trace(s) not delivered yet; they are lost if OpenCode is shutting down`);
     }
@@ -130,13 +128,14 @@ export class Sender {
 
   private remove(job: Job): void {
     this.queue.splice(this.queue.indexOf(job), 1);
-    this.queuedBytes -= job.bytes;
   }
 
   private enforceBound(): void {
-    while (this.queue.length > 1
-      && (this.queue.length > this.limits.maxQueuedTurns || this.queuedBytes > this.limits.maxQueuedBytes)) {
-      const oldest = this.queue.find((job) => job !== this.sending)!;
+    const waiting = this.queue.filter((job) => job !== this.sending);
+    let bytes = waiting.reduce((n, job) => n + job.bytes, 0);
+    while (waiting.length > 1 && (waiting.length > this.limits.maxQueuedTurns || bytes > this.limits.maxQueuedBytes)) {
+      const oldest = waiting.shift()!;
+      bytes -= oldest.bytes;
       this.remove(oldest);
       this.log.warn("queue-full", `send queue full: dropped trace ${oldest.traceId}; it was not delivered`);
     }
@@ -159,6 +158,7 @@ export class Sender {
       this.remove(job);
       if (outcome === "accepted") this.log.debug(`delivered trace ${job.traceId}`);
     }
+    this.running = undefined; // at once, so that a turn queued from here on starts a new run
     this.nothingToSend();
   }
 
@@ -172,8 +172,7 @@ export class Sender {
     const { retryDelaysMs } = this.limits;
     const delay = retryDelaysMs[job.attempts - 1];
     if (this.waiting.size > 0) {
-      // Use the time left before a possible exit, then start over in case OpenCode goes on.
-      if (delay === undefined) job.attempts = 0;
+      // Use the time left before a possible exit. After the last try, wait as after a first one.
       job.due = performance.now() + (delay === undefined ? retryDelaysMs[0] ?? 0 : 0);
       return true;
     }

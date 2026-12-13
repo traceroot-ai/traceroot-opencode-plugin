@@ -84,16 +84,43 @@ describe("Sender", () => {
     expect(seen[2]).toBe(seen[1]);
   });
 
+  it("retries a request that gets no answer in time", async () => {
+    let n = 0;
+    const sender = new Sender(logger().log, (_url, init) => (++n === 1
+      ? new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)))
+      : Promise.resolve(200)), { ...fast, attemptTimeoutMs: 20 });
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    await settle();
+    expect(n).toBe(2);
+    expect(sender.pending).toBe(0);
+  });
+
   it("drops the oldest waiting turn beyond the bound", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const { log, lines } = logger();
     const sender = new Sender(log, async () => (await gate, 200), { ...fast, maxQueuedTurns: 2 });
-    for (const s of ["s1", "s2", "s3"]) sender.enqueue(destination, s, spansFor(s));
-    expect(sender.pending).toBe(2);
+    for (const s of ["s1", "s2", "s3", "s4"]) sender.enqueue(destination, s, spansFor(s));
+    expect(sender.pending).toBe(3); // the one being sent, and two waiting
     expect(lines.join("\n")).toContain("dropped trace s2");
     release();
     await settle();
+  });
+
+  it("counts only waiting turns towards the size limit, and always keeps the newest", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { log, lines } = logger();
+    const sent: string[] = [];
+    const sender = new Sender(log, async (_url, init) => (await gate, sent.push(turnOf(init.body)), 200), { ...fast, maxQueuedBytes: 10 });
+    sender.enqueue(destination, "t1", spansFor("s1").slice(0, 1)); // the interrupted version, being sent
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    expect(lines.join("\n")).not.toContain("dropped");
+    sender.enqueue(destination, "t2", spansFor("s2"));
+    expect(lines.join("\n")).toContain("dropped trace t1");
+    release();
+    await settle();
+    expect(sent).toEqual(["s1", "s2"]);
   });
 
   it("sends a new turn while another one waits for its retry", async () => {
@@ -169,6 +196,36 @@ describe("Sender.flush", () => {
     status = 200;
     await pause(120);
     expect(sender.pending).toBe(0);
+  });
+
+  it("leaves a turn its retries also when it stops waiting in the middle of a try", async () => {
+    let n = 0;
+    const { log, lines } = logger();
+    const sender = new Sender(log, async () => {
+      const status = ++n <= 3 ? 503 : 200;
+      await pause(40);
+      return status;
+    }, { ...fast, retryDelaysMs: [20, 20] });
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    await sender.flush(100); // ends during the third try
+    expect(n).toBe(3);
+    await pause(150);
+    expect(lines.join("\n")).not.toContain("dropped");
+    expect(n).toBe(4);
+    expect(sender.pending).toBe(0);
+  });
+
+  it("ends the pause before a retry, and later retries pause again", async () => {
+    let n = 0;
+    const sender = new Sender(logger().log, async () => (++n, 503), { ...fast, retryDelaysMs: [10_000, 10_000] });
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    await settle();
+    expect(n).toBe(1);
+    await sender.flush(1_000);
+    const tried = n;
+    expect(tried).toBeGreaterThan(1);
+    await settle();
+    expect(n).toBe(tried);
   });
 
   it("tries every waiting turn, also when the first one keeps failing", async () => {
