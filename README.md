@@ -108,7 +108,7 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
   - more than 20 turns (or 32 MiB) are waiting to be sent, in which case the oldest waiting turn is dropped;
   - it is still unsent when OpenCode shuts down: shutdown waits at most 2 seconds for sends, then cancels them;
   - OpenCode crashes or is killed.
-- When OpenCode reloads the plugin during a turn (for example because its options changed), the turn so far is sent as interrupted, and the complete turn replaces it when it ends.
+- When OpenCode reloads the plugin during a turn (for example because its options changed), the turn so far is sent as interrupted, and the complete turn replaces it when it ends. If the plugin is away for more than a second while the turn runs (for example while another version installs), the complete turn is not sent.
 - Tracing does not change what OpenCode does, and turns are sent in the background. Only the plugin's cleanup waits for sends, for at most 2 seconds: at shutdown, OpenCode finishes up to 2 seconds later; while OpenCode reloads the plugin, new prompts and tool calls in that directory can wait up to 2 seconds per reload (saving the options twice reloads twice).
 
 ## Turn tracing off

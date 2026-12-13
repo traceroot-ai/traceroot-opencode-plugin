@@ -335,6 +335,29 @@ describe("Capture", () => {
     expect(two.sent).toHaveLength(1);
   });
 
+  it("does not complete a turn that was running while the plugin was away for more than a second", async () => {
+    // Its end may have been missed, and nothing tells its later events from the next turn's.
+    async function completedAfter(awayMs: number) {
+      const state = new CaptureState();
+      let now = 1_800_000_010_000;
+      const first = new RecordingSender();
+      const clean = new Capture(env, new Logger(() => {}), first, () => now, () => {}, state).register(fakeContext("/a").context);
+      const e = new Events("ses_away", "/a");
+      const capture = state.latest!;
+      for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) capture.handle(ev);
+      await clean();
+      expect(first.sent.map((s) => s.spans[0]!.status.message)).toEqual(["interrupted: shutdown"]);
+      now += awayMs;
+      const second = new RecordingSender();
+      const after = new Capture(env, new Logger(() => {}), second, () => now, () => {}, state);
+      after.register(fakeContext("/a").context);
+      for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) after.handle(ev);
+      return second.sent.length;
+    }
+    expect(await completedAfter(1_000)).toBe(1);
+    expect(await completedAfter(1_001)).toBe(0);
+  });
+
   describe("a turn running when the plugin is removed, which is added back during the session's next turn", () => {
     async function run(options: { back: Record<string, unknown>; otherDirectory?: boolean }) {
       const state = new CaptureState();
