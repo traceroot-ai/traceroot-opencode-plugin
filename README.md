@@ -62,7 +62,7 @@ The API key and host are read **only from the environment**. Plugin options in a
 | Environment label | `TRACEROOT_ENVIRONMENT` | `environment` | none |
 | Debug logging | `TRACEROOT_OPENCODE_DEBUG` | `debug` | off |
 
-`TRACEROOT_ENABLED` and `TRACEROOT_OTLP_ENDPOINT`, which some other traceroot integrations read, are not used here.
+`TRACEROOT_ENABLED`, `TRACEROOT_OTLP_ENDPOINT` and `TRACEROOT_CAPTURE_TOOL_IO`, which some other traceroot integrations read, are not used here. To leave out tool input and output, turn content off.
 
 Plugin options go in the plugin's entry in `opencode.json`:
 
@@ -77,7 +77,7 @@ Plugin options go in the plugin's entry in `opencode.json`:
 - **Each directory has its own settings.** The strictest value wins: a `false` in the environment or in the options turns tracing or content off, and the smallest character limit applies.
 - **A project can replace your global options.** If a project's `opencode.json` lists the plugin, your global entry for it does not apply there. To keep tracing or content off everywhere, use the environment: a repository cannot override it.
 - **Changed options apply from the next turn.** A running turn keeps its settings, and messages you send or queue meanwhile are part of it. To apply a change at once, interrupt the turn first.
-- **A session that moves to another directory** gets the stricter settings of the two for that turn. The turn is not sent if the plugin does not run in both.
+- **A session that moves to another directory** gets the stricter settings of the two for that turn. The complete turn is sent only if the plugin runs in both, in the same version, with tracing on.
 
 ## What is captured
 
@@ -91,24 +91,24 @@ Plugin options go in the plugin's entry in `opencode.json`:
 | Prompts, model text, tool input and output | yes, cut to the character limit | no |
 | Error messages (they can quote files or prompts) | yes, cut to the character limit | no |
 
-Token usage is taken from each model call once. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
+Token usage is taken from each model call once. OpenCode reports none for a call that was interrupted; traceroot then estimates it from the captured text, usually too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
 
 A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish.
 
-Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images and attachments, and shell-mode commands.
+Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images and attachments, shell-mode commands, the git repository and commit, and a user id.
 
 ## Delivery
 
-- A turn is sent in the background when it ends. Tracing never changes what OpenCode does.
-- Network errors, timeouts, HTTP 408, 429 and 5xx are retried, up to 3 attempts. Nothing is written to disk.
-- A turn is lost, with a warning in the log, when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent.
+- A turn is sent in the background when it ends. Tracing never changes the result of a turn.
+- Network errors, timeouts, HTTP 408, 429 and 5xx are retried, normally up to 3 attempts. Nothing is written to disk.
+- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The log warns about it, at most once a minute per reason.
 - When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
-- If that happens during a turn, the turn shows as interrupted until it ends. It stays interrupted if OpenCode exited, or if the plugin was away for more than a second or came back as another version.
+- If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
 
 ## Turn tracing off
 
 - **Everywhere:** set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn it back on.
-- **Without a restart:** set `"enabled": false` in the plugin's options. A running turn is still sent (see [Settings](#settings)).
+- **Without a restart:** set `"enabled": false` in the plugin's options. It applies from the next turn (see [Settings](#settings)).
 - **For good:** uninstall the plugin.
 
 ## Uninstall
@@ -120,8 +120,6 @@ opencode plugin remove @traceroot-ai/opencode-plugin
 # or, if you installed a tag or version:
 opencode plugin remove @traceroot-ai/opencode-plugin@next
 ```
-
-The plugin keeps no local files.
 
 ## Troubleshooting
 
