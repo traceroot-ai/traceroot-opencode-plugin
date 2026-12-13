@@ -91,7 +91,7 @@ Plugin options go in the plugin's entry in `opencode.json`:
 | Prompts, model text, tool input and output | yes, cut to the character limit | no |
 | Error messages (they can quote files or prompts) | yes, cut to the character limit | no |
 
-Token usage is taken from each model call once. OpenCode reports none for a call that was interrupted; traceroot then estimates it from the captured text, usually too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
+Token usage is taken from each model call once. OpenCode reports none for a call that was cut off while the model was still answering; traceroot then estimates it from the captured text, usually too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
 
 A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish.
 

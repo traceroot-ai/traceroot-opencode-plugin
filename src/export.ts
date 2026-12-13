@@ -142,24 +142,30 @@ export class Sender {
   }
 
   private async run(): Promise<void> {
-    while (this.queue.length > 0) {
-      const job = this.queue.reduce((first, other) => (other.due < first.due ? other : first));
-      const wait = job.due - performance.now();
-      if (wait > 0) {
-        this.nothingToSend();
-        this.pause = new AbortController();
-        await sleep(wait, this.pause.signal);
-        continue;
+    try {
+      while (this.queue.length > 0) {
+        const job = this.queue.reduce((first, other) => (other.due < first.due ? other : first));
+        const wait = job.due - performance.now();
+        if (wait > 0) {
+          this.nothingToSend();
+          this.pause = new AbortController();
+          await sleep(wait, this.pause.signal);
+          continue;
+        }
+        this.sending = job;
+        const outcome = await this.attempt(job);
+        this.sending = undefined;
+        if (outcome === "retry" && this.schedule(job)) continue;
+        this.remove(job);
+        if (outcome === "accepted") this.log.debug(`delivered trace ${job.traceId}`);
       }
-      this.sending = job;
-      const outcome = await this.attempt(job);
+    } catch {
+      // Only writing a log line can fail here. The next turn starts sending again.
+    } finally {
       this.sending = undefined;
-      if (outcome === "retry" && this.schedule(job)) continue;
-      this.remove(job);
-      if (outcome === "accepted") this.log.debug(`delivered trace ${job.traceId}`);
+      this.running = undefined; // at once, so that a turn queued from here on starts a new run
+      this.nothingToSend();
     }
-    this.running = undefined; // at once, so that a turn queued from here on starts a new run
-    this.nothingToSend();
   }
 
   private nothingToSend(): void {

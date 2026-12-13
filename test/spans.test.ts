@@ -133,6 +133,12 @@ describe("buildSpans", () => {
     expect(byType(buildSpans(turn, { settings: on, hostVersion: "2.5.0" }), "AGENT")[0]!.events).toEqual([]);
   });
 
+  it("gives a call without an end no error in a turn that succeeded", () => {
+    const g = new Events("ses_gap");
+    const spans = buildSpans(turnOf([g.started(), g.stepStarted("m"), g.toolCalled("m", "c", {}), g.succeeded()]), { settings: on, hostVersion: "2.5.0" });
+    expect(spans.map((s) => [s.status.code, s.events.length])).toEqual([[SpanStatusCode.OK, 0], [SpanStatusCode.UNSET, 0], [SpanStatusCode.UNSET, 0]]);
+  });
+
   it("never cuts inside a surrogate pair, and never sends an unpaired one", () => {
     const t = turnOf(new Events("ses_u").readTurn("a😀😀"));
     const [root] = buildSpans(t, { settings: { ...on, maxChars: 2 }, hostVersion: "2.5.0" });

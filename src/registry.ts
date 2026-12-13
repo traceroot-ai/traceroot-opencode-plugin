@@ -97,12 +97,12 @@ export class Capture {
    * because OpenCode goes on publishing. After a reload, what is left is still sent.
    */
   private async unregister(instance: Instance): Promise<void> {
-    const started = this.now();
+    const started = performance.now();
     this.live -= 1;
     if (this.live === 0) {
       this.forgetUnheardTurns();
       for (const turn of this.turns.openTurnsEndedAt(this.now())) this.export(turn);
-      await this.sender.flush(CLEANUP_MS - (this.now() - started));
+      await this.sender.flush(CLEANUP_MS - (performance.now() - started));
     }
     const place = this.places.get(instance.key)!;
     place.instances.delete(instance);

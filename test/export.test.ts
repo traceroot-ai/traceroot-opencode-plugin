@@ -1,3 +1,4 @@
+import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_LIMITS, Sender, type SenderLimits, type Transport } from "../src/export.js";
 import { Logger } from "../src/log.js";
@@ -123,6 +124,46 @@ describe("Sender", () => {
     expect(sent).toEqual(["s1", "s2"]);
   });
 
+  it("drops only as many turns as the size limit needs", () => {
+    const spans = spansFor("s1");
+    const bytes = ProtobufTraceSerializer.serializeRequest(spans)!.length;
+    const sender = new Sender(logger().log, () => new Promise(() => {}), { ...fast, maxQueuedBytes: 3 * bytes });
+    for (const t of ["sending", "t1", "t2", "t3", "t4"]) sender.enqueue(destination, t, spans);
+    expect(sender.pending).toBe(4); // the one being sent, and three waiting
+  });
+
+  it("sends a turn queued at any moment around the end of the previous one", async () => {
+    const [first, second] = [spansFor("s1"), spansFor("s2")];
+    for (let steps = 0; steps < 12; steps++) {
+      let answer!: (status: number) => void;
+      let n = 0;
+      const sender = new Sender(logger().log, () => (++n === 1 ? new Promise((r) => (answer = r)) : Promise.resolve(200)), fast);
+      sender.enqueue(destination, "t1", first);
+      answer(200);
+      for (let i = 0; i < steps; i++) await Promise.resolve();
+      if (steps === 11) await pause(5);
+      sender.enqueue(destination, "t2", second);
+      await pause(5);
+      expect([steps, n, sender.pending]).toEqual([steps, 2, 0]);
+    }
+  });
+
+  it("goes on with the next turn after writing a log line failed", async () => {
+    const sent: string[] = [];
+    let broken = true;
+    const log = new Logger(() => {
+      if (broken) throw new Error("stderr is gone");
+    });
+    const sender = new Sender(log, async (_url, init) => (sent.push(turnOf(init.body)), broken ? 401 : 200), fast);
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    await settle();
+    broken = false;
+    sender.enqueue(destination, "t2", spansFor("s2"));
+    await settle();
+    expect(sent).toContain("s2");
+    expect(sender.pending).toBe(0);
+  });
+
   it("sends a new turn while another one waits for its retry", async () => {
     const order: string[] = [];
     const sender = new Sender(logger().log, async (_url, init) => {
@@ -215,17 +256,27 @@ describe("Sender.flush", () => {
     expect(sender.pending).toBe(0);
   });
 
-  it("ends the pause before a retry, and later retries pause again", async () => {
+  it("ends the pause before a retry", async () => {
     let n = 0;
     const sender = new Sender(logger().log, async () => (++n, 503), { ...fast, retryDelaysMs: [10_000, 10_000] });
     sender.enqueue(destination, "t1", spansFor("s1"));
     await settle();
     expect(n).toBe(1);
     await sender.flush(1_000);
-    const tried = n;
-    expect(tried).toBeGreaterThan(1);
-    await settle();
-    expect(n).toBe(tried);
+    expect(n).toBeGreaterThan(1);
+  });
+
+  it("gives a waiting turn all its tries afterwards, and then gives up", async () => {
+    let n = 0;
+    const { log, lines } = logger();
+    const sender = new Sender(log, async () => (++n, 503), { ...fast, retryDelaysMs: [30, 30] });
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    await sender.flush(1_000);
+    expect(n).toBe(3);
+    await pause(200);
+    expect(n).toBe(6);
+    expect(sender.pending).toBe(0);
+    expect(lines.join("\n")).toContain("it was dropped");
   });
 
   it("tries every waiting turn, also when the first one keeps failing", async () => {
