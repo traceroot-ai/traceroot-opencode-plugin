@@ -2,7 +2,8 @@ import { SpanStatusCode } from "@opentelemetry/api";
 import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { describe, expect, it } from "vitest";
 import type { Settings } from "../src/config.js";
-import { buildSpans, errorMessage, ROOT_NAME, wellFormed } from "../src/spans.js";
+import { estimateSpanBytes } from "../src/size.js";
+import { buildSpans, errorMessage, ROOT_NAME } from "../src/spans.js";
 import { type Turn, TurnAssembler } from "../src/turns.js";
 import { Events } from "./helpers.js";
 
@@ -110,12 +111,32 @@ describe("buildSpans", () => {
     expect(meta(root!).truncated).toBe(true);
   });
 
+  it("sends OpenCode's error type as an exception event, without the message, on each failed span", () => {
+    // TraceRoot reads a span's error type from its exception event.
+    const f = new Events("ses_err");
+    const failed = turnOf([
+      f.enqueued("m", "p"), f.started(), f.delivered("m"), f.stepStarted("s1"),
+      f.toolInput("s1", "t1", "read"), f.toolCalled("s1", "t1", { filePath: "x" }), f.toolFailed("s1", "t1", "SECRET path"),
+      f.stepFailed("s1", "SECRET body"), f.failed("ProviderAuthError", "SECRET key"),
+    ]);
+    const spans = buildSpans(failed, { settings: on, hostVersion: "2.5.0" });
+    const types = spans.map((s) => [s.attributes["traceroot.span.type"], s.events.map((ev) => [ev.name, ev.attributes])]);
+    expect(types).toEqual([
+      ["AGENT", [["exception", { "exception.type": "ProviderAuthError" }]]],
+      ["LLM", [["exception", { "exception.type": "APIError" }]]],
+      ["TOOL", [["exception", { "exception.type": "ToolError" }]]],
+    ]);
+    // The request-size estimate counts it: never below what the span adds to a request.
+    const size = (list: typeof spans) => ProtobufTraceSerializer.serializeRequest(list)!.length;
+    const long = { ...spans[0]!, events: [{ ...spans[0]!.events[0]!, attributes: { "exception.type": "é".repeat(5_000) } }] };
+    for (const s of [...spans, long]) expect(estimateSpanBytes(s)).toBeGreaterThanOrEqual(size([s, s]) - size([s]));
+    expect(byType(buildSpans(turn, { settings: on, hostVersion: "2.5.0" }), "AGENT")[0]!.events).toEqual([]);
+  });
+
   it("never cuts inside a surrogate pair, and never sends an unpaired one", () => {
     const t = turnOf(new Events("ses_u").readTurn("a😀😀"));
     const [root] = buildSpans(t, { settings: { ...on, maxChars: 2 }, hostVersion: "2.5.0" });
     expect(root!.attributes["traceroot.span.input"]).toBe("a…[truncated 4 chars]");
-    expect(wellFormed("x\uD83D")).toBe("x\uFFFD");
-    expect(wellFormed("\uDE00y😀")).toBe("\uFFFDy😀");
     // protobufjs writes an unpaired surrogate in a short string as bytes that are not UTF-8
     // (ED A0..BF), which TraceRoot cannot decode.
     const u = new Events("ses_u2");

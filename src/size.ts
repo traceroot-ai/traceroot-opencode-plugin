@@ -1,8 +1,9 @@
 import type { Attributes } from "@opentelemetry/api";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 
-// Upper bounds on OTLP protobuf framing for one span and for one attribute.
+// Upper bounds on OTLP protobuf framing for one span, for one event and for one attribute.
 const SPAN_OVERHEAD_BYTES = 256;
+const EVENT_OVERHEAD_BYTES = 32;
 const ATTRIBUTE_OVERHEAD_BYTES = 32;
 
 const utf8Bytes = (s: string): number => Buffer.byteLength(s, "utf8");
@@ -21,7 +22,8 @@ function attributesBytes(attributes: Attributes): number {
 
 /** Estimated size `span` adds to an OTLP protobuf request, never below the real size. */
 export function estimateSpanBytes(span: ReadableSpan): number {
-  return SPAN_OVERHEAD_BYTES + utf8Bytes(span.name) + utf8Bytes(span.status.message ?? "") + attributesBytes(span.attributes);
+  const events = span.events.reduce((n, e) => n + EVENT_OVERHEAD_BYTES + utf8Bytes(e.name) + attributesBytes(e.attributes ?? {}), 0);
+  return SPAN_OVERHEAD_BYTES + utf8Bytes(span.name) + utf8Bytes(span.status.message ?? "") + attributesBytes(span.attributes) + events;
 }
 
 /**

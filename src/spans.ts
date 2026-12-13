@@ -26,13 +26,6 @@ function cut(text: string, max: number): [string, boolean] {
   return [`${text.slice(0, end)}…[truncated ${text.length - end} chars]`, true];
 }
 
-/**
- * Replaces unpaired surrogates with U+FFFD. The protobuf writer encodes them as bytes that are
- * not UTF-8, and TraceRoot then drops the whole request after accepting it.
- */
-export const wellFormed = (text: string): string =>
-  text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
-
 const asText = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value ?? null));
 
 /**
@@ -54,19 +47,25 @@ type Draft = {
   end: number;
   attributes: Attributes;
   error?: string;
+  /** OpenCode's error type. TraceRoot reads a span's error type from its exception event. */
+  errorType?: string;
   ok: boolean;
 };
 
+/**
+ * Every string goes through toWellFormed(): the protobuf writer encodes an unpaired surrogate as
+ * bytes that are not UTF-8, and TraceRoot then drops the whole request after accepting it.
+ */
 function readable(traceId: string, d: Draft): ReadableSpan {
   for (const [key, value] of Object.entries(d.attributes)) {
-    if (typeof value === "string") d.attributes[key] = wellFormed(value);
+    if (typeof value === "string") d.attributes[key] = value.toWellFormed();
   }
   const start = hrTime(d.start);
   const endMs = Math.max(d.end, d.start);
   const end = hrTime(endMs);
   const context = { traceId, spanId: d.spanId, traceFlags: TraceFlags.SAMPLED, isRemote: false };
   return {
-    name: wellFormed(d.name),
+    name: d.name.toWellFormed(),
     kind: SpanKind.INTERNAL,
     spanContext: () => context,
     parentSpanContext: d.parentSpanId
@@ -75,11 +74,13 @@ function readable(traceId: string, d: Draft): ReadableSpan {
     startTime: start,
     endTime: end,
     status: d.error !== undefined
-      ? { code: SpanStatusCode.ERROR, message: wellFormed(d.error) }
+      ? { code: SpanStatusCode.ERROR, message: d.error.toWellFormed() }
       : { code: d.ok ? SpanStatusCode.OK : SpanStatusCode.UNSET },
     attributes: d.attributes,
     links: [],
-    events: [],
+    events: d.errorType
+      ? [{ name: "exception", time: end, attributes: { "exception.type": d.errorType.toWellFormed() } }]
+      : [],
     duration: hrTime(endMs - d.start),
     ended: true,
     resource,
@@ -181,6 +182,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       end: step.endedAt ?? terminal!.at,
       attributes: attrs,
       error: step.error ? errorMessage(step.error, settings) : finished ? undefined : unfinished,
+      errorType: step.error?.type,
       ok: finished && !step.error,
     };
   }
@@ -203,6 +205,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       end: tool.endedAt ?? fallbackEnd,
       attributes: attrs,
       error: tool.error ? errorMessage(tool.error, settings) : finished ? undefined : unfinished,
+      errorType: tool.error?.type,
       ok: finished && !tool.error,
     };
   }
@@ -233,6 +236,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     end: Math.max(terminal.at, ...drafts.map((d) => d.end)),
     attributes: rootAttrs,
     error: rootError,
+    errorType: terminal.kind === "failed" ? terminal.error.type : undefined,
     ok: terminal.kind === "succeeded",
   };
   return [root, ...drafts].map((d) => readable(traceId, d));
