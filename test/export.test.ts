@@ -24,7 +24,10 @@ function logger() {
   return { log: new Logger((l) => lines.push(l)), lines };
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 60));
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const settle = () => pause(60);
+/** The session id a request body carries. */
+const turnOf = (body: Uint8Array) => /session_id[^s]*(s[0-9])/.exec(Buffer.from(body).toString("latin1"))?.[1] ?? "?";
 
 describe("Sender", () => {
   it("posts protobuf with the bearer key and counts a 2xx as delivered", async () => {
@@ -93,32 +96,93 @@ describe("Sender", () => {
     await settle();
   });
 
-  it("aborts the outstanding request at the shutdown deadline", async () => {
-    let aborted = false;
-    const transport: Transport = (_url, init) => new Promise((_resolve, reject) => {
-      init.signal.addEventListener("abort", () => {
-        aborted = true;
-        reject(new Error("aborted"));
-      });
-    });
-    const sender = new Sender(logger().log, transport, { ...fast, attemptTimeoutMs: 60_000 });
+  it("sends a new turn while another one waits for its retry", async () => {
+    const order: string[] = [];
+    const sender = new Sender(logger().log, async (_url, init) => {
+      const turn = turnOf(init.body);
+      order.push(turn);
+      return turn === "s1" ? 503 : 200;
+    }, { ...fast, retryDelaysMs: [10_000] });
     sender.enqueue(destination, "t1", spansFor("s1"));
-    const start = Date.now();
-    await sender.shutdown(start + 300);
-    expect(aborted).toBe(true);
-    expect(Date.now() - start).toBeLessThanOrEqual(300);
-    expect(sender.enqueue(destination, "t2", spansFor("s2"))).toBe(false);
+    await settle();
+    sender.enqueue(destination, "t2", spansFor("s2"));
+    await settle();
+    expect(order).toEqual(["s1", "s2"]);
+    expect(sender.pending).toBe(1);
   });
 
-  it("skips retry delays once shutdown starts", async () => {
-    let n = 0;
-    const sender = new Sender(logger().log, async () => (++n, 503), { ...fast, retryDelaysMs: [10_000, 10_000] });
+  it("sends only the newest version of a turn when an earlier one is still waiting or fails", async () => {
+    const sizes: number[] = [];
+    let status = 503;
+    const sender = new Sender(logger().log, async (_url, init) => (sizes.push(init.body.byteLength), status), fast);
+    const complete = spansFor("s1");
+    sender.enqueue(destination, "t1", complete.slice(0, 1)); // being sent when the next ones arrive
+    sender.enqueue(destination, "t1", complete.slice(0, 2));
+    sender.enqueue(destination, "t1", complete);
+    status = 200;
+    await settle();
+    expect(sender.pending).toBe(0);
+    expect(sizes).toHaveLength(2);
+    expect(sizes[1]).toBeGreaterThan(sizes[0]! * 2);
+  });
+});
+
+describe("Sender.flush", () => {
+  it("waits for what is being sent", async () => {
+    let delivered = false;
+    const sender = new Sender(logger().log, async () => (await pause(30), (delivered = true), 200), fast);
     sender.enqueue(destination, "t1", spansFor("s1"));
-    await new Promise((r) => setTimeout(r, 20));
+    await sender.flush(1_000);
+    expect(delivered).toBe(true);
+    expect(sender.pending).toBe(0);
+  });
+
+  it("stops waiting at its limit, and the request goes on", async () => {
+    let aborted = false;
+    let answer!: () => void;
+    const { log, lines } = logger();
+    const sender = new Sender(log, (_url, init) => new Promise((resolve) => {
+      init.signal.addEventListener("abort", () => (aborted = true));
+      answer = () => resolve(200);
+    }), { ...fast, attemptTimeoutMs: 60_000 });
+    sender.enqueue(destination, "t1", spansFor("s1"));
     const start = Date.now();
-    await sender.shutdown(start + 1_000);
-    expect(n).toBe(3);
+    await sender.flush(100);
+    expect(Date.now() - start).toBeLessThan(200);
+    expect(lines.join("\n")).toContain("1 trace(s) not delivered yet");
+    answer();
+    await settle();
+    expect(aborted).toBe(false);
+    expect(sender.pending).toBe(0);
+  });
+
+  it("uses up no turn's retries, however often it is called, and returns once nothing more can be sent", async () => {
+    let status = 503;
+    let n = 0;
+    const sender = new Sender(logger().log, async () => (++n, status), { ...fast, retryDelaysMs: [50, 50] });
+    sender.enqueue(destination, "t1", spansFor("s1"));
+    const start = Date.now();
+    for (let i = 0; i < 5; i++) await sender.flush(1_000);
     expect(Date.now() - start).toBeLessThan(500);
+    expect(sender.pending).toBe(1);
+    expect(n).toBeLessThanOrEqual(15);
+    status = 200;
+    await pause(120);
+    expect(sender.pending).toBe(0);
+  });
+
+  it("tries every waiting turn, also when the first one keeps failing", async () => {
+    const delivered: string[] = [];
+    const sender = new Sender(logger().log, async (_url, init) => {
+      const turn = turnOf(init.body);
+      if (turn === "s1") return 500;
+      delivered.push(turn);
+      return 200;
+    }, { ...fast, retryDelaysMs: [10_000, 10_000] });
+    for (const s of ["s1", "s2", "s3"]) sender.enqueue(destination, s, spansFor(s));
+    await sender.flush(1_000);
+    expect(delivered).toEqual(["s2", "s3"]);
+    expect(sender.pending).toBe(1);
   });
 });
 
@@ -148,14 +212,6 @@ describe("fetchTransport", () => {
     expect(lines.join("\n")).toContain("redirect (HTTP 301)");
     expect(lines.join("\n")).toContain("TraceRoot API address");
     expect(sender.pending).toBe(0);
-  });
-
-  it("warns about a turn that ends after shutdown started", async () => {
-    const { log, lines } = logger();
-    const sender = new Sender(log, async () => 200, fast);
-    await sender.shutdown(Date.now());
-    expect(sender.enqueue(destination, "late", spansFor("s1"))).toBe(false);
-    expect(lines.join("\n")).toContain("trace late ended after shutdown started");
   });
 });
 

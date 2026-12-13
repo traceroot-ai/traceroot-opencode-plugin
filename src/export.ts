@@ -43,50 +43,49 @@ export const DEFAULT_LIMITS: SenderLimits = {
   maxQueuedBytes: 32 * 1024 * 1024,
 };
 
-/** Time kept at the end of the shutdown budget for cancelling requests. */
-const ABORT_MARGIN_MS = 100;
-
 type Batch = { body: Uint8Array; accepted: boolean };
-type Job = { traceId: string; destination: Destination; batches: Batch[]; bytes: number; attempts: number };
+type Job = {
+  traceId: string;
+  destination: Destination;
+  batches: Batch[];
+  bytes: number;
+  attempts: number;
+  /** When to send it next, on the monotonic clock. */
+  due: number;
+};
 type Outcome = "accepted" | "retry" | "rejected";
 
 const isRetryable = (status: number): boolean => status === 408 || status === 429 || status >= 500;
 
 /**
- * Sends finished turns to TraceRoot, one request at a time. A turn counts as
- * delivered only when every one of its requests got a 2xx. Retryable failures are
- * retried a bounded number of times; nothing is stored on disk, so a turn that is
- * still unsent after its last attempt, or when shutdown's deadline passes, is lost
- * and logged.
+ * Sends turns to TraceRoot, one request at a time. A turn counts as delivered only
+ * when every one of its requests got a 2xx. Retryable failures are retried a bounded
+ * number of times; nothing is stored on disk, so a turn that is still unsent after
+ * its last attempt, or when the process exits, is lost.
  */
 export class Sender {
   private readonly queue: Job[] = [];
   private queuedBytes = 0;
   private running?: Promise<void>;
-  /** Aborted when shutdown starts: refuses new turns and cancels retry delays. */
-  private readonly closing = new AbortController();
-  /** Aborted at the shutdown deadline: cancels every outstanding request. */
-  private readonly hardStop = new AbortController();
+  /** The turn whose requests are being sent now. */
+  private sending?: Job;
+  /** Ends the pause before the next retry. */
+  private pause?: AbortController;
+  /** Calls of flush() in progress; each is resolved as soon as nothing is left to send right now. */
+  private readonly waiting = new Set<() => void>();
 
   constructor(
     private readonly log: Logger,
     private readonly transport: Transport = fetchTransport,
     private readonly limits: SenderLimits = DEFAULT_LIMITS,
-    private readonly now: () => number = Date.now,
-    /**
-     * Sending starts once this settles: the previous capture's final sends in this process,
-     * so the complete version of a turn never reaches TraceRoot before its interim version.
-     */
-    private readonly startAfter: Promise<void> = Promise.resolve(),
   ) {}
 
-  /** Queues a turn's spans. Returns false when the sender is shutting down or the turn could not be serialized. */
+  /**
+   * Queues a turn's spans, in place of an earlier version of the turn that is still waiting.
+   * Returns false when they could not be serialized.
+   */
   enqueue(destination: Destination, traceId: string, spans: ReadableSpan[]): boolean {
     if (spans.length === 0) return false;
-    if (this.closing.signal.aborted) {
-      this.log.warn("closing", `trace ${traceId} ended after shutdown started; it was not sent`);
-      return false;
-    }
     const batches: Batch[] = [];
     for (const group of splitBySize(spans, this.limits.maxRequestBytes, this.limits.maxSpansPerRequest)) {
       const body = ProtobufTraceSerializer.serializeRequest(group);
@@ -96,42 +95,94 @@ export class Sender {
       }
       batches.push({ body, accepted: false });
     }
-    const job: Job = { traceId, destination, batches, bytes: batches.reduce((n, b) => n + b.body.byteLength, 0), attempts: 0 };
-    this.queue.push(job);
-    this.queuedBytes += job.bytes;
+    const earlier = this.queue.find((job) => job.traceId === traceId && job !== this.sending);
+    if (earlier) this.remove(earlier);
+    const bytes = batches.reduce((n, b) => n + b.body.byteLength, 0);
+    this.queue.push({ traceId, destination, batches, bytes, attempts: 0, due: performance.now() });
+    this.queuedBytes += bytes;
     this.enforceBound();
     this.log.debug(`queued trace ${traceId} (${spans.length} spans, ${batches.length} request(s))`);
+    this.pause?.abort();
     this.running ??= this.run().finally(() => {
       this.running = undefined;
     });
     return true;
   }
 
+  /**
+   * Waits until nothing is left to send right now, at most `ms`. Every waiting turn is tried at
+   * once, because OpenCode may be about to exit. If it is not, sending goes on afterwards: a turn
+   * that failed meanwhile keeps its retries.
+   */
+  async flush(ms: number): Promise<void> {
+    if (!this.running) return;
+    for (const job of this.queue) job.due = performance.now();
+    let idle!: () => void;
+    const done = new Promise<void>((resolve) => (idle = resolve));
+    this.waiting.add(idle);
+    this.pause?.abort();
+    await within(done, ms);
+    this.waiting.delete(idle);
+    if (this.queue.length > 0) {
+      this.log.warn("flush", `${this.queue.length} trace(s) not delivered yet; they are lost if OpenCode is shutting down`);
+    }
+  }
+
+  private remove(job: Job): void {
+    this.queue.splice(this.queue.indexOf(job), 1);
+    this.queuedBytes -= job.bytes;
+  }
+
   private enforceBound(): void {
-    // The turn being sent (queue[0]) is never dropped here.
     while (this.queue.length > 1
       && (this.queue.length > this.limits.maxQueuedTurns || this.queuedBytes > this.limits.maxQueuedBytes)) {
-      const dropped = this.queue.splice(1, 1)[0]!;
-      this.queuedBytes -= dropped.bytes;
-      this.log.warn("queue-full", `send queue full: dropped trace ${dropped.traceId}; it was not delivered`);
+      const oldest = this.queue.find((job) => job !== this.sending)!;
+      this.remove(oldest);
+      this.log.warn("queue-full", `send queue full: dropped trace ${oldest.traceId}; it was not delivered`);
     }
   }
 
   private async run(): Promise<void> {
-    await this.startAfter.catch(() => undefined);
-    while (this.queue.length > 0 && !this.hardStop.signal.aborted) {
-      const job = this.queue[0]!;
-      const outcome = await this.attempt(job);
-      if (this.hardStop.signal.aborted) break;
-      if (outcome === "retry" && job.attempts <= this.limits.retryDelaysMs.length) {
-        await sleep(this.limits.retryDelaysMs[job.attempts - 1]!, this.closing.signal);
+    while (this.queue.length > 0) {
+      const job = this.queue.reduce((first, other) => (other.due < first.due ? other : first));
+      const wait = job.due - performance.now();
+      if (wait > 0) {
+        this.nothingToSend();
+        this.pause = new AbortController();
+        await sleep(wait, this.pause.signal);
         continue;
       }
-      this.queue.shift();
-      this.queuedBytes -= job.bytes;
+      this.sending = job;
+      const outcome = await this.attempt(job);
+      this.sending = undefined;
+      if (outcome === "retry" && this.schedule(job)) continue;
+      this.remove(job);
       if (outcome === "accepted") this.log.debug(`delivered trace ${job.traceId}`);
-      else if (outcome === "retry") this.log.warn("give-up", `trace ${job.traceId} not delivered after ${job.attempts} attempts; it was dropped`);
     }
+    this.nothingToSend();
+  }
+
+  private nothingToSend(): void {
+    for (const resolve of this.waiting) resolve();
+  }
+
+  /** Sets when a turn that failed is tried again. Returns false when it is not. */
+  private schedule(job: Job): boolean {
+    if (this.queue.some((other) => other !== job && other.traceId === job.traceId)) return false; // a newer version waits
+    const { retryDelaysMs } = this.limits;
+    const delay = retryDelaysMs[job.attempts - 1];
+    if (this.waiting.size > 0) {
+      // Use the time left before a possible exit, then start over in case OpenCode goes on.
+      if (delay === undefined) job.attempts = 0;
+      job.due = performance.now() + (delay === undefined ? retryDelaysMs[0] ?? 0 : 0);
+      return true;
+    }
+    if (delay === undefined) {
+      this.log.warn("give-up", `trace ${job.traceId} not delivered after ${job.attempts} attempts; it was dropped`);
+      return false;
+    }
+    job.due = performance.now() + delay;
+    return true;
   }
 
   /** Sends every request of `job` not yet accepted. */
@@ -146,17 +197,13 @@ export class Sender {
     };
     for (const batch of job.batches) {
       if (batch.accepted) continue;
-      if (this.hardStop.signal.aborted) return "retry";
-      const signal = linked(this.hardStop.signal, this.limits.attemptTimeoutMs);
       let status: number;
       try {
-        status = await this.transport(url, { body: batch.body, headers, signal: signal.signal });
+        status = await this.transport(url, { body: batch.body, headers, signal: AbortSignal.timeout(this.limits.attemptTimeoutMs) });
       } catch (error) {
-        const kind = signal.timedOut() ? "timeout" : this.hardStop.signal.aborted ? "aborted at shutdown" : errorClass(error);
+        const kind = errorClass(error);
         this.log.warn(`network:${kind}`, `sending trace ${job.traceId} failed (${kind}); attempt ${job.attempts}`);
         return "retry";
-      } finally {
-        signal.dispose();
       }
       if (status >= 200 && status < 300) {
         batch.accepted = true;
@@ -176,24 +223,6 @@ export class Sender {
     return "accepted";
   }
 
-  /**
-   * Sends what it can until shortly before `deadline` (an epoch time in ms), then
-   * aborts every outstanding request and returns by `deadline`. Retry delays are
-   * skipped once shutdown starts.
-   */
-  async shutdown(deadline: number): Promise<void> {
-    this.closing.abort();
-    // Stop sending early enough that aborting and settling also fit before the deadline.
-    const sendFor = deadline - ABORT_MARGIN_MS - this.now();
-    if (this.running && sendFor > 0) await within(this.running, sendFor);
-    if (this.queue.length > 0) {
-      this.hardStop.abort();
-      this.log.warn("shutdown", `shutdown deadline reached: ${this.queue.length} trace(s) not delivered`);
-      // The aborted request settles at once; wait for it so nothing is sent after return.
-      if (this.running) await within(this.running, Math.max(0, deadline - this.now()));
-    }
-  }
-
   /** Turns waiting or being sent (for tests and debug logs). */
   get pending(): number {
     return this.queue.length;
@@ -206,27 +235,6 @@ export function errorClass(error: unknown): string {
     e && typeof e === "object" && typeof (e as { code?: unknown }).code === "string" ? (e as { code: string }).code : undefined;
   if (error instanceof Error) return code(error) ?? code(error.cause) ?? error.name;
   return "unknown";
-}
-
-/** An AbortSignal that fires when `parent` does or after `timeoutMs`. */
-function linked(parent: AbortSignal, timeoutMs: number): { signal: AbortSignal; timedOut: () => boolean; dispose: () => void } {
-  const controller = new AbortController();
-  let timedOut = false;
-  const onAbort = () => controller.abort(parent.reason);
-  if (parent.aborted) controller.abort(parent.reason);
-  else parent.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error("timeout"));
-  }, timeoutMs);
-  return {
-    signal: controller.signal,
-    timedOut: () => timedOut,
-    dispose: () => {
-      clearTimeout(timer);
-      parent.removeEventListener("abort", onAbort);
-    },
-  };
 }
 
 /** Waits for `promise`, at most `ms`; leaves no timer behind when `promise` settles first. */

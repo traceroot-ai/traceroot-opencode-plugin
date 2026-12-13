@@ -4,14 +4,16 @@ import type { Destination } from "../src/config.js";
 import { Sender } from "../src/export.js";
 import type { HostContext, HostEvent } from "../src/host.js";
 import { Logger } from "../src/log.js";
-import { Capture, CaptureState, RESUBSCRIBE_DELAY_MS } from "../src/registry.js";
+import { Capture, RESUBSCRIBE_DELAY_MS } from "../src/registry.js";
 import { Events } from "./helpers.js";
 
 // Fake host contexts and a recording sender stand in for OpenCode and TraceRoot here.
 
 class RecordingSender extends Sender {
   readonly sent: Array<{ destination: Destination; traceId: string; spans: ReadableSpan[] }> = [];
-  shutdownCalls = 0;
+  flushes = 0;
+  /** Set to make flush() wait, like a slow TraceRoot. */
+  held?: Promise<void>;
   constructor() {
     super(new Logger(() => {}));
   }
@@ -19,8 +21,9 @@ class RecordingSender extends Sender {
     this.sent.push({ destination, traceId, spans });
     return true;
   }
-  override async shutdown(): Promise<void> {
-    this.shutdownCalls += 1;
+  override async flush(): Promise<void> {
+    this.flushes += 1;
+    await this.held;
   }
 }
 
@@ -113,8 +116,7 @@ describe("Capture", () => {
 
   it("hands the subscription to another instance and flushes when the last one is cleaned up", async () => {
     const sender = new RecordingSender();
-    let finished = 0;
-    const capture = new Capture(env, new Logger(() => {}), sender, Date.now, () => (finished += 1));
+    const capture = new Capture(env, new Logger(() => {}), sender);
     const one = fakeContext("/a");
     const two = fakeContext("/a");
     const cleanOne = capture.register(one.context);
@@ -124,9 +126,9 @@ describe("Capture", () => {
     const e = new Events("ses_1", "/a");
     for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) two.live()[0]!.push(ev);
     await tick();
+    expect(sender.flushes).toBe(0);
     await cleanTwo();
-    expect(finished).toBe(1);
-    expect(sender.shutdownCalls).toBe(1);
+    expect(sender.flushes).toBe(1);
     expect(sender.sent).toHaveLength(1);
     expect(sender.sent[0]!.spans[0]!.status.message).toBe("interrupted: shutdown");
   });
@@ -149,292 +151,172 @@ describe("Capture", () => {
     expect(() => capture.handle({ id: "e", created: 1, type: "session.step.ended", data: 7 })).not.toThrow();
   });
 
-  it("captures an execution whole across a plugin reload in the same process", async () => {
-    const state = new CaptureState();
-    const first = new RecordingSender();
-    const before = new Capture(env, new Logger(() => {}), first, Date.now, () => {}, state);
-    const cleanup = before.register(fakeContext("/a").context);
-    const e = new Events("ses_r", "/a");
-    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) before.handle(ev);
-    await cleanup();
-    expect(first.sent).toHaveLength(1);
-    expect(first.sent[0]!.spans[0]!.status.message).toBe("interrupted: shutdown");
-    expect(JSON.parse(String(first.sent[0]!.spans[0]!.attributes["traceroot.span.metadata"])).host_version).toBe("2.5.0");
-
-    const second = new RecordingSender();
-    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
-    after.register(fakeContext("/a").context);
-    for (const ev of [e.text("s", "hello"), e.stepEnded("s"), e.succeeded()]) after.handle(ev);
-    expect(second.sent).toHaveLength(1);
-    expect(second.sent[0]!.traceId).toBe(first.sent[0]!.traceId);
-    expect(second.sent[0]!.spans[0]!.status.message).toBeUndefined();
-    expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("hello");
-  });
-
-  it("sends a turn that ends while the last cleanup is still sending once the plugin is set up again", async () => {
-    // OpenCode keeps publishing during a reload's cleanup and sets the plugin up again only after it returns.
-    const state = new CaptureState();
-    let release = () => {};
-    class HeldSender extends RecordingSender {
-      override async shutdown(): Promise<void> {
-        this.shutdownCalls += 1;
-        await new Promise<void>((r) => (release = r));
-      }
+  describe("across a plugin reload", () => {
+    // OpenCode awaits the old instance's cleanup, then sets the plugin up again in the same process.
+    function setup(now: () => number = Date.now) {
+      const sender = new RecordingSender();
+      return { sender, capture: new Capture(env, new Logger(() => {}), sender, now) };
     }
-    const first = new HeldSender();
-    const before = new Capture(env, new Logger(() => {}), first, Date.now, () => {}, state);
-    const a = fakeContext("/a");
-    const clean = before.register(a.context);
-    const e = new Events("ses_gap", "/a");
-    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a.live()[0]!.push(ev);
-    await tick();
-    const cleaning = clean();
-    await tick();
-    expect(a.live()).toHaveLength(1);
-    for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) a.live()[0]!.push(ev);
-    await tick();
-    expect(first.sent).toHaveLength(1);
-    release();
-    await cleaning;
-    expect(a.live()).toHaveLength(0);
+    const statusOf = (spans: ReadableSpan[]) => spans[0]!.status.message;
+    const outputOf = (spans: ReadableSpan[]) => spans[0]!.attributes["traceroot.span.output"];
+    const opening = (e: Events) => [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")];
+    const ending = (e: Events) => [e.text("s", "done"), e.stepEnded("s"), e.succeeded()];
 
-    const second = new RecordingSender();
-    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
-    const cleanAfter = after.register(fakeContext("/a").context);
-    expect(second.sent).toHaveLength(1);
-    expect(second.sent[0]!.traceId).toBe(first.sent[0]!.traceId);
-    expect(second.sent[0]!.spans[0]!.status.message).toBeUndefined();
-    expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
-    await cleanAfter();
-    expect(second.sent).toHaveLength(1);
-  });
+    it("sends a running turn as interrupted, then complete under the same trace id", async () => {
+      const { sender, capture } = setup();
+      const cleanup = capture.register(fakeContext("/a").context);
+      const e = new Events("ses_r", "/a");
+      for (const ev of opening(e)) capture.handle(ev);
+      await cleanup();
+      expect(sender.flushes).toBe(1);
+      capture.register(fakeContext("/a").context);
+      for (const ev of ending(e)) capture.handle(ev);
+      expect(sender.sent.map((s) => statusOf(s.spans))).toEqual(["interrupted: shutdown", undefined]);
+      expect(sender.sent[1]!.traceId).toBe(sender.sent[0]!.traceId);
+      expect(outputOf(sender.sent[1]!.spans)).toBe("done");
+    });
 
-  it("leaves a turn that ends during the last cleanup to a capture set up meanwhile", async () => {
-    // A setup can arrive while the last cleanup is still sending; both then receive every event.
-    const state = new CaptureState();
-    let release = () => {};
-    class HeldSender extends RecordingSender {
-      override async shutdown(): Promise<void> {
-        await new Promise<void>((r) => (release = r));
-      }
-    }
-    const first = new HeldSender();
-    const before = new Capture(env, new Logger(() => {}), first, Date.now, () => {}, state);
-    const a = fakeContext("/a");
-    const clean = before.register(a.context);
-    const e = new Events("ses_both", "/a");
-    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a.live()[0]!.push(ev);
-    await tick();
-    const cleaning = clean();
-    await tick();
-    const second = new RecordingSender();
-    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
-    const b = fakeContext("/b");
-    after.register(b.context);
-    // The old subscription receives each event first.
-    for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) {
-      a.live()[0]!.push(ev);
-      b.live()[0]!.push(ev);
-    }
-    await tick();
-    expect(second.sent).toHaveLength(1);
-    expect(second.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
-    expect(state.late).toHaveLength(0);
-    release();
-    await cleaning;
-  });
-
-  describe("a turn that ends during the last cleanup, with a capture set up meanwhile", () => {
-    async function run(target: Record<string, unknown>, deliver: "after-setup" | "queued-before-setup") {
-      const state = new CaptureState();
+    it("sends a turn that ends while the cleanup waits for sends", async () => {
+      const { sender, capture } = setup();
       let release = () => {};
-      class HeldSender extends RecordingSender {
-        override async shutdown(): Promise<void> {
-          await new Promise<void>((r) => (release = r));
-        }
-      }
-      const before = new Capture(env, new Logger(() => {}), new HeldSender(), Date.now, () => {}, state);
+      sender.held = new Promise((r) => (release = r));
       const a = fakeContext("/a");
-      const clean = before.register(a.context);
-      const e = new Events("ses_meanwhile", "/a");
-      for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a.live()[0]!.push(ev);
+      const clean = capture.register(a.context);
+      const e = new Events("ses_gap", "/a");
+      for (const ev of opening(e)) a.live()[0]!.push(ev);
       await tick();
       const cleaning = clean();
       await tick();
-      const end = [e.text("s", "done"), e.stepEnded("s"), e.succeeded()];
-      const second = new RecordingSender();
-      const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
-      if (deliver === "queued-before-setup") for (const ev of end) a.live()[0]!.push(ev);
-      after.register(fakeContext("/b", target).context);
-      if (deliver === "after-setup") for (const ev of end) a.live()[0]!.push(ev);
+      for (const ev of ending(e)) a.live()[0]!.push(ev);
       await tick();
+      expect(sender.sent.map((s) => statusOf(s.spans))).toEqual(["interrupted: shutdown", undefined]);
       release();
       await cleaning;
-      return second.sent;
-    }
-
-    it("is sent by that capture when its directory does not trace", async () => {
-      const sent = await run({ enabled: false }, "after-setup");
-      expect(sent).toHaveLength(1);
-      expect(sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
+      expect(a.live()).toHaveLength(0);
     });
 
-    it("is sent by that capture when its last events were already queued for the old one", async () => {
-      expect(await run({}, "queued-before-setup")).toHaveLength(1);
+    it("sends a turn that ends during the cleanup although no event named its directory", async () => {
+      // The session's directory decides then, also when another directory is set up meanwhile.
+      const { sender, capture } = setup();
+      let release = () => {};
+      sender.held = new Promise((r) => (release = r));
+      const clean = capture.register(fakeContext("/a").context);
+      const e = new Events("ses_unlocated", "/a");
+      capture.handle(e.created());
+      const cleaning = clean();
+      capture.register(fakeContext("/b").context);
+      for (const ev of [e.started(), e.interrupted("user")]) capture.handle(ev);
+      release();
+      await cleaning;
+      expect(sender.sent.map((s) => statusOf(s.spans))).toEqual(["interrupted: user"]);
     });
-  });
 
-  it("sends an unchanged open turn again at a later cleanup, with the same end", async () => {
-    // The earlier interrupted version may not have been delivered; a later end would lengthen the turn.
-    const state = new CaptureState();
-    const one = new RecordingSender();
-    let now = 1_800_000_010_000;
-    const c1 = new Capture(env, new Logger(() => {}), one, () => now, () => {}, state);
-    const clean1 = c1.register(fakeContext("/a").context);
-    const e = new Events("ses_idle", "/a");
-    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) c1.handle(ev);
-    await clean1();
-    const two = new RecordingSender();
-    const c2 = new Capture(env, new Logger(() => {}), two, () => now, () => {}, state);
-    const clean2 = c2.register(fakeContext("/a").context);
-    now += 60_000;
-    await clean2();
-    expect(one.sent).toHaveLength(1);
-    expect(two.sent).toHaveLength(1);
-    expect(two.sent[0]!.traceId).toBe(one.sent[0]!.traceId);
-    expect(two.sent[0]!.spans[0]!.endTime).toEqual(one.sent[0]!.spans[0]!.endTime);
-  });
-
-  it("captures a running turn to its end when a reload turns tracing off for its directory, then stops listening there", async () => {
-    const state = new CaptureState();
-    const one = new RecordingSender();
-    const c1 = new Capture(env, new Logger(() => {}), one, Date.now, () => {}, state);
-    const a1 = fakeContext("/a");
-    const clean1 = c1.register(a1.context);
-    const e = new Events("ses_off", "/a");
-    for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) a1.live()[0]!.push(ev);
-    await tick();
-    await clean1();
-    expect(one.sent).toHaveLength(1);
-
-    const two = new RecordingSender();
-    const c2 = new Capture(env, new Logger(() => {}), two, Date.now, () => {}, state);
-    const a2 = fakeContext("/a", { enabled: false });
-    const clean2 = c2.register(a2.context);
-    expect(a2.live()).toHaveLength(1);
-    for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) a2.live()[0]!.push(ev);
-    await tick();
-    expect(two.sent).toHaveLength(1);
-    expect(two.sent[0]!.traceId).toBe(one.sent[0]!.traceId);
-    expect(two.sent[0]!.spans[0]!.status.message).toBeUndefined();
-    expect(two.sent[0]!.spans[0]!.attributes["traceroot.span.output"]).toBe("done");
-    expect(a2.live()).toHaveLength(0);
-    // The next turn there is not captured, and nothing is sent again at the next cleanup.
-    for (const ev of e.readTurn("next", "m2")) c2.handle(ev);
-    await clean2();
-    expect(two.sent).toHaveLength(1);
-  });
-
-  it("does not complete a turn that was running while the plugin was away for more than a second", async () => {
-    // Its end may have been missed, and nothing tells its later events from the next turn's.
-    async function completedAfter(awayMs: number) {
-      const state = new CaptureState();
-      let now = 1_800_000_010_000;
-      const first = new RecordingSender();
-      const clean = new Capture(env, new Logger(() => {}), first, () => now, () => {}, state).register(fakeContext("/a").context);
-      const e = new Events("ses_away", "/a");
-      const capture = state.latest!;
-      for (const ev of [e.enqueued("m", "hi"), e.started(), e.delivered("m"), e.stepStarted("s")]) capture.handle(ev);
-      await clean();
-      expect(first.sent.map((s) => s.spans[0]!.status.message)).toEqual(["interrupted: shutdown"]);
-      now += awayMs;
-      const second = new RecordingSender();
-      const after = new Capture(env, new Logger(() => {}), second, () => now, () => {}, state);
-      after.register(fakeContext("/a").context);
-      for (const ev of [e.text("s", "done"), e.stepEnded("s"), e.succeeded()]) after.handle(ev);
-      return second.sent.length;
-    }
-    expect(await completedAfter(1_000)).toBe(1);
-    expect(await completedAfter(1_001)).toBe(0);
-  });
-
-  describe("a turn running when the plugin is removed, which is added back during the session's next turn", () => {
-    async function run(options: { back: Record<string, unknown>; otherDirectory?: boolean }) {
-      const state = new CaptureState();
-      let now = 1_800_000_010_000;
-      const senders: RecordingSender[] = [];
-      const capture = () => {
-        senders.push(new RecordingSender());
-        return new Capture(env, new Logger(() => {}), senders.at(-1)!, () => now, () => {}, state);
-      };
-      const before = capture();
-      // Another directory's instance, with tracing off, keeps the capture alive but does not listen.
-      const cleanOther = options.otherDirectory ? before.register(fakeContext("/b", { enabled: false }).context) : undefined;
-      const a = fakeContext("/a");
-      const clean = before.register(a.context);
-      const e = new Events("ses_removed", "/a");
-      for (const ev of [e.enqueued("m1", "one"), e.started(), e.delivered("m1"), e.stepStarted("s1")]) a.live()[0]!.push(ev);
+    it("keeps capturing a directory set up while another one's cleanup waits for sends", async () => {
+      const { sender, capture } = setup();
+      let release = () => {};
+      sender.held = new Promise((r) => (release = r));
+      const cleaning = capture.register(fakeContext("/a").context)();
+      const b = fakeContext("/b");
+      capture.register(b.context);
+      release();
+      await cleaning;
+      for (const ev of new Events("ses_b", "/b").readTurn("hi")) b.live()[0]!.push(ev);
       await tick();
-      await clean();
-      const sentAtRemoval = senders.flatMap((s) => s.sent).length;
-
-      // Nothing listens while the first turn ends and the next one starts.
-      e.succeeded();
-      e.started();
-      now += 5_000;
-      const after = options.otherDirectory ? before : capture();
-      const back = fakeContext("/a", options.back);
-      const cleanBack = after.register(back.context);
-      const listening = back.live().length;
-      for (const ev of [e.enqueued("m3", "SECRET"), e.delivered("m3"), e.stepStarted("s2"), e.text("s2", "answer"), e.stepEnded("s2"), e.succeeded()]) after.handle(ev);
-      await cleanBack();
-      await cleanOther?.();
-      return { listening, later: senders.flatMap((s) => s.sent).slice(sentAtRemoval) };
-    }
-
-    it("does not take the next turn's events", async () => {
-      expect((await run({ back: {} })).later).toHaveLength(0);
+      expect(sender.sent).toHaveLength(1);
     });
 
-    it("keeps nothing subscribed and sends nothing when the plugin comes back with tracing off", async () => {
-      expect(await run({ back: { enabled: false } })).toEqual({ listening: 0, later: [] });
+    it("sends an unchanged running turn again at a later cleanup, with the same end", async () => {
+      // The earlier interrupted version may not have been delivered; a later end would lengthen the turn.
+      let now = 1_800_000_010_000;
+      const { sender, capture } = setup(() => now);
+      const clean1 = capture.register(fakeContext("/a").context);
+      for (const ev of opening(new Events("ses_idle", "/a"))) capture.handle(ev);
+      await clean1();
+      const clean2 = capture.register(fakeContext("/a").context);
+      now += 60_000;
+      await clean2();
+      expect(sender.sent).toHaveLength(2);
+      expect(sender.sent[1]!.traceId).toBe(sender.sent[0]!.traceId);
+      expect(sender.sent[1]!.spans[0]!.endTime).toEqual(sender.sent[0]!.spans[0]!.endTime);
     });
 
-    it("does not take them either while another directory keeps the plugin loaded with tracing off", async () => {
-      expect((await run({ back: {}, otherDirectory: true })).later).toHaveLength(0);
-      expect(await run({ back: { enabled: false }, otherDirectory: true })).toEqual({ listening: 0, later: [] });
+    it("captures a running turn to its end when the reload turns tracing off, then stops listening", async () => {
+      const { sender, capture } = setup();
+      const clean1 = capture.register(fakeContext("/a").context);
+      const e = new Events("ses_off", "/a");
+      for (const ev of opening(e)) capture.handle(ev);
+      await clean1();
+      const a2 = fakeContext("/a", { enabled: false });
+      const clean2 = capture.register(a2.context);
+      expect(a2.live()).toHaveLength(1);
+      for (const ev of ending(e)) a2.live()[0]!.push(ev);
+      await tick();
+      expect(sender.sent.map((s) => statusOf(s.spans))).toEqual(["interrupted: shutdown", undefined]);
+      expect(a2.live()).toHaveLength(0);
+      // The next turn there is not captured, and nothing is sent again at the next cleanup.
+      for (const ev of e.readTurn("next", "m2")) capture.handle(ev);
+      await clean2();
+      expect(sender.sent).toHaveLength(2);
     });
-  });
 
-  it("keeps a turn that ends during the last cleanup until the plugin is set up again in its directory", async () => {
-    // The execution has no event naming a directory: the session's directory decides, and a capture
-    // set up meanwhile for another directory does not run there yet.
-    const state = new CaptureState();
-    let release = () => {};
-    class HeldSender extends RecordingSender {
-      override async shutdown(): Promise<void> {
-        await new Promise<void>((r) => (release = r));
+    it("does not complete a turn that was running while the plugin was away for more than a second", async () => {
+      // Its end may have been missed, and nothing tells its later events from the next turn's.
+      async function completedAfter(awayMs: number) {
+        let now = 1_800_000_010_000;
+        const { sender, capture } = setup(() => now);
+        const clean = capture.register(fakeContext("/a").context);
+        const e = new Events("ses_away", "/a");
+        for (const ev of opening(e)) capture.handle(ev);
+        await clean();
+        now += awayMs;
+        capture.register(fakeContext("/a").context);
+        for (const ev of ending(e)) capture.handle(ev);
+        return sender.sent.map((s) => statusOf(s.spans));
       }
-    }
-    const before = new Capture(env, new Logger(() => {}), new HeldSender(), Date.now, () => {}, state);
-    const a = fakeContext("/a");
-    const clean = before.register(a.context);
-    const e = new Events("ses_unlocated", "/a");
-    a.live()[0]!.push(e.created());
-    await tick();
-    const cleaning = clean();
-    await tick();
-    const second = new RecordingSender();
-    const after = new Capture(env, new Logger(() => {}), second, Date.now, () => {}, state);
-    after.register(fakeContext("/b").context);
-    for (const ev of [e.started(), e.interrupted("user")]) a.live()[0]!.push(ev);
-    await tick();
-    release();
-    await cleaning;
-    expect(second.sent).toHaveLength(0);
-    after.register(fakeContext("/a").context);
-    expect(second.sent).toHaveLength(1);
-    expect(second.sent[0]!.spans[0]!.status.message).toBe("interrupted: user");
+      expect(await completedAfter(1_000)).toEqual(["interrupted: shutdown", undefined]);
+      expect(await completedAfter(1_001)).toEqual(["interrupted: shutdown"]);
+    });
+
+    describe("when the plugin is removed during a turn and added back during the session's next one", () => {
+      async function run(options: { back: Record<string, unknown>; otherDirectory?: boolean }) {
+        let now = 1_800_000_010_000;
+        const { sender, capture } = setup(() => now);
+        // Another directory's instance, with tracing off, stays loaded but does not listen.
+        const cleanOther = options.otherDirectory ? capture.register(fakeContext("/b", { enabled: false }).context) : undefined;
+        const a = fakeContext("/a");
+        const clean = capture.register(a.context);
+        const e = new Events("ses_removed", "/a");
+        for (const ev of opening(e)) a.live()[0]!.push(ev);
+        await tick();
+        await clean();
+        const sentAtRemoval = sender.sent.length;
+
+        // Nothing listens while the first turn ends and the next one starts.
+        e.succeeded();
+        e.started();
+        now += 5_000;
+        const back = fakeContext("/a", options.back);
+        const cleanBack = capture.register(back.context);
+        const listening = back.live().length;
+        for (const ev of [e.enqueued("m3", "SECRET"), e.delivered("m3"), e.stepStarted("s2"), e.text("s2", "answer"), e.stepEnded("s2"), e.succeeded()]) capture.handle(ev);
+        await cleanBack();
+        await cleanOther?.();
+        return { listening, later: sender.sent.slice(sentAtRemoval) };
+      }
+
+      it("does not take the next turn's events", async () => {
+        expect((await run({ back: {} })).later).toHaveLength(0);
+      });
+
+      it("keeps nothing subscribed and sends nothing when it comes back with tracing off", async () => {
+        expect(await run({ back: { enabled: false } })).toEqual({ listening: 0, later: [] });
+      });
+
+      it("does the same while another directory keeps the plugin loaded with tracing off", async () => {
+        expect((await run({ back: {}, otherDirectory: true })).later).toHaveLength(0);
+        expect(await run({ back: { enabled: false }, otherDirectory: true })).toEqual({ listening: 0, later: [] });
+      });
+    });
   });
 
   it("learns a session's directory from session.created", () => {
@@ -577,20 +459,22 @@ describe("Capture", () => {
       expect(sender.sent).toHaveLength(0);
     });
 
-    it("is sent when a reload's outgoing capture sees the move", async () => {
-      const state = new CaptureState();
-      const before = new Capture(env, new Logger(() => {}), new RecordingSender(), Date.now, () => {}, state);
-      const cleanA = before.register(fakeContext("/a").context);
-      const e = new Events("ses_reload", "/a");
-      for (const ev of [e.created(), e.enqueued("m", "hi"), e.started(), e.delivered("m")]) before.handle(ev);
-      await cleanA();
-      before.handle(e.moved("/w")); // in flight on the outgoing capture
+    it("is sent when the move is published during a reload", async () => {
       const sender = new RecordingSender();
-      const after = new Capture(env, new Logger(() => {}), sender, Date.now, () => {}, state);
-      after.register(fakeContext("/a").context);
-      after.register(fakeContext("/w").context);
-      for (const ev of [e.stepStarted("s"), e.stepEnded("s"), e.succeeded()]) after.handle(ev);
-      expect(sender.sent).toHaveLength(1);
+      const capture = new Capture(env, new Logger(() => {}), sender);
+      let release = () => {};
+      sender.held = new Promise((r) => (release = r));
+      const cleaning = capture.register(fakeContext("/a").context);
+      const e = new Events("ses_reload", "/a");
+      for (const ev of [e.created(), e.enqueued("m", "hi"), e.started(), e.delivered("m")]) capture.handle(ev);
+      const cleaned = cleaning();
+      capture.handle(e.moved("/w"));
+      release();
+      await cleaned;
+      capture.register(fakeContext("/a").context);
+      capture.register(fakeContext("/w").context);
+      for (const ev of [e.stepStarted("s"), e.stepEnded("s"), e.succeeded()]) capture.handle(ev);
+      expect(sender.sent.at(-1)!.spans[0]!.status.message).toBeUndefined();
     });
   });
 
@@ -609,25 +493,26 @@ describe("Capture", () => {
     expect(sender.sent).toHaveLength(1);
   });
 
-  it("subscribes again at once when OpenCode ends the event stream, and paces repeats", async () => {
+  it("subscribes again after a pause when OpenCode ends the event stream", async () => {
     const sender = new RecordingSender();
     const lines: string[] = [];
     const capture = new Capture(env, new Logger((l) => lines.push(l)), sender);
     const a = fakeContext("/a");
-    capture.register(a.context);
-    a.subscriptions[0]!.end();
-    await tick();
-    expect(a.live()).toHaveLength(1);
-    for (const e of new Events("ses_1", "/a").readTurn("hi")) a.live()[0]!.push(e);
-    await tick();
-    expect(sender.sent).toHaveLength(1);
-    expect(lines.join("\n")).toContain("event subscription ended");
-    // Ending again right away waits before subscribing, so a failing stream cannot spin.
+    const clean = capture.register(a.context);
     a.live()[0]!.end();
     await tick();
     expect(a.live()).toHaveLength(0);
     await new Promise((r) => setTimeout(r, RESUBSCRIBE_DELAY_MS + 50));
     expect(a.live()).toHaveLength(1);
-    expect(a.subscriptions).toHaveLength(3);
+    expect(lines.join("\n")).toContain("event subscription ended");
+    for (const e of new Events("ses_1", "/a").readTurn("hi")) a.live()[0]!.push(e);
+    await tick();
+    expect(sender.sent).toHaveLength(1);
+    // Not once the plugin is gone.
+    a.live()[0]!.end();
+    await tick();
+    await clean();
+    await new Promise((r) => setTimeout(r, RESUBSCRIBE_DELAY_MS + 50));
+    expect(a.subscriptions).toHaveLength(2);
   });
 });
