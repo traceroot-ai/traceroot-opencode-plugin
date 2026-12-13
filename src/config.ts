@@ -79,7 +79,9 @@ export function resolveSettings(
   env: Env, optionSets: ReadonlyArray<Readonly<Record<string, unknown>>>, hasKey: boolean,
 ): Settings {
   const enabledValues = [flag(env.TRACE_TO_TRACEROOT), ...optionSets.map((o) => flag(o.enabled))];
-  const contentValues = [flag(env.TRACEROOT_OPENCODE_CAPTURE_CONTENT), ...optionSets.map((o) => flag(o.captureContent))];
+  const contentValues = [
+    flag(env.TRACEROOT_OPENCODE_CAPTURE_CONTENT), flag(env.TRACEROOT_CAPTURE_CONTENT), ...optionSets.map((o) => flag(o.captureContent)),
+  ];
   const limits = [positiveInt(env.TRACEROOT_OPENCODE_MAX_CHARS), ...optionSets.map((o) => positiveInt(o.maxChars))]
     .filter((n): n is number => n !== undefined);
   const debugValues = [flag(env.TRACEROOT_OPENCODE_DEBUG), ...optionSets.map((o) => flag(o.debug))];

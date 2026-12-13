@@ -30,6 +30,9 @@ describe("resolveSettings", () => {
     expect(resolveSettings({}, [{}], true).captureContent).toBe(true);
     expect(resolveSettings({ TRACEROOT_OPENCODE_CAPTURE_CONTENT: "false" }, [{ captureContent: true }], true).captureContent).toBe(false);
     expect(resolveSettings({}, [{ captureContent: true }, { captureContent: false }], true).captureContent).toBe(false);
+    // The name TraceRoot's docs give for other integrations turns it off here too.
+    expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "false" }, [{ captureContent: true }], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "true", TRACEROOT_OPENCODE_CAPTURE_CONTENT: "false" }, [{}], true).captureContent).toBe(false);
   });
 
   it("takes the smallest valid character limit", () => {
