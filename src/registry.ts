@@ -78,7 +78,7 @@ export class Capture {
     this.hostVersion = context.app.version;
     const ignored = ignoredRoutingOptions(context.options ?? {});
     if (ignored.length > 0) {
-      this.log.warn("routing-options", `ignored plugin option(s) ${ignored.join(", ")}: the TraceRoot key and host are read only from the environment`);
+      this.log.warn("routing-options", `ignored plugin option(s) ${ignored.join(", ")}: the traceroot key and host are read only from the environment`);
     }
     this.refresh(key);
     this.log.debug(`plugin set up for ${context.location.directory} (${place.instances.size} live here, ${this.live} in this process)`);

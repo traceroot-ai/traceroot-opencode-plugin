@@ -210,7 +210,7 @@ describe("fetchTransport", () => {
     sender.enqueue(destination, "t1", spansFor("s1"));
     await settle();
     expect(lines.join("\n")).toContain("redirect (HTTP 301)");
-    expect(lines.join("\n")).toContain("TraceRoot API address");
+    expect(lines.join("\n")).toContain("traceroot API address");
     expect(sender.pending).toBe(0);
   });
 });

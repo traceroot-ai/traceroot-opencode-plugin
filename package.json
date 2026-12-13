@@ -1,7 +1,7 @@
 {
   "name": "@traceroot-ai/opencode-plugin",
   "version": "0.1.0",
-  "description": "Trace OpenCode sessions to TraceRoot",
+  "description": "Trace OpenCode sessions to traceroot",
   "license": "Apache-2.0",
   "type": "module",
   "repository": {

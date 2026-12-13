@@ -210,14 +210,14 @@ export class Sender {
         continue;
       }
       if (isRetryable(status)) {
-        this.log.warn(`http:${status}`, `TraceRoot answered HTTP ${status} for trace ${job.traceId}; attempt ${job.attempts}`);
+        this.log.warn(`http:${status}`, `traceroot answered HTTP ${status} for trace ${job.traceId}; attempt ${job.attempts}`);
         return "retry";
       }
       if (status >= 300 && status < 400) {
-        this.log.warn("redirect", `TraceRoot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the TraceRoot API address, for example its https:// address. Trace ${job.traceId} was dropped`);
+        this.log.warn("redirect", `traceroot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the traceroot API address, for example its https:// address. Trace ${job.traceId} was dropped`);
         return "rejected";
       }
-      this.log.warn(`http:${status}`, `TraceRoot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`);
+      this.log.warn(`http:${status}`, `traceroot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`);
       return "rejected";
     }
     return "accepted";
