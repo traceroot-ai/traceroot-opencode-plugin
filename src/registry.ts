@@ -6,8 +6,8 @@ import { Logger } from "./log.js";
 import { buildSpans } from "./spans.js";
 import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from "./turns.js";
 
-/** How long the last cleanup waits for sends. OpenCode waits for it, at exit and at a reload. */
-const CLEANUP_WAIT_MS = 1_900;
+/** How long the last cleanup may take. OpenCode waits for it, at exit and at a reload. */
+const CLEANUP_MS = 1_900;
 
 /** Pause before subscribing again after OpenCode ends a directory's event stream. */
 export const RESUBSCRIBE_DELAY_MS = 250;
@@ -81,6 +81,7 @@ export class Capture {
       this.log.warn("routing-options", `ignored plugin option(s) ${ignored.join(", ")}: the traceroot key and host are read only from the environment`);
     }
     this.refresh(key);
+    this.updateDebug();
     this.log.debug(`plugin set up for ${context.location.directory} (${place.instances.size} live here, ${this.live} in this process)`);
     let cleaned = false;
     return async () => {
@@ -96,17 +97,24 @@ export class Capture {
    * because OpenCode goes on publishing. After a reload, what is left is still sent.
    */
   private async unregister(instance: Instance): Promise<void> {
+    const started = this.now();
     this.live -= 1;
     if (this.live === 0) {
       this.forgetUnheardTurns();
       for (const turn of this.turns.openTurnsEndedAt(this.now())) this.export(turn);
-      await this.sender.flush(CLEANUP_WAIT_MS);
+      await this.sender.flush(CLEANUP_MS - (this.now() - started));
     }
     const place = this.places.get(instance.key)!;
     place.instances.delete(instance);
     if (place.subscriber === instance) this.unsubscribe(place);
     if (place.instances.size === 0) this.places.delete(instance.key);
     else this.refresh(instance.key); // another live instance here takes over the subscription
+    this.updateDebug();
+  }
+
+  /** Debug lines are written while any directory asks for them. */
+  private updateDebug(): void {
+    this.log.debugEnabled = [...this.places.keys()].some((key) => this.settingsFor(key)?.debug);
   }
 
   /** The settings for a directory, from the options of its live instances. */
@@ -126,7 +134,6 @@ export class Capture {
     const place = this.places.get(key);
     if (!place) return;
     const settings = this.settingsFor(key);
-    this.log.debugEnabled ||= settings?.debug ?? false;
     this.forgetUnheardTurns();
     const listen = settings?.enabled === true
       || this.turns.openTurns().some((turn) => turn.directories?.settings?.enabled && turn.directories.settled.has(key));

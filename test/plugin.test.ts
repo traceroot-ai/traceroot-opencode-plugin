@@ -48,6 +48,27 @@ describe("plugin entry", () => {
     delete (globalThis as Record<symbol, unknown>)[Symbol.for(`traceroot.opencode.${PLUGIN_VERSION}`)];
   });
 
+  it("shares one capture between two loaded copies of the plugin, but not with another version", async () => {
+    let requests = 0;
+    vi.stubGlobal("fetch", async () => (requests++, new Response(null, { status: 200 })));
+    const { default: first } = await import("../src/index.js");
+    vi.resetModules();
+    const { default: second } = await import("../src/index.js");
+    expect(second).not.toBe(first);
+    const [a, b] = [context("/a"), context("/a")];
+    const cleanA = first.setup(a.ctx);
+    const cleanB = second.setup(b.ctx);
+    const events = new Events("ses_two", "/a").readTurn("hi");
+    a.push(events);
+    b.push(events);
+    await tick(30);
+    expect(requests).toBe(1);
+    await cleanA();
+    await cleanB();
+    const keys = Object.getOwnPropertySymbols(globalThis).map((k) => k.description ?? "").filter((d) => d.startsWith("traceroot.opencode."));
+    expect(keys).toEqual([`traceroot.opencode.${PLUGIN_VERSION}`]);
+  });
+
   it("delivers a finished turn although the plugin is reloaded while TraceRoot is failing", async () => {
     let status = 503;
     const accepted: boolean[] = [];

@@ -12,6 +12,7 @@ import { Events } from "./helpers.js";
 class RecordingSender extends Sender {
   readonly sent: Array<{ destination: Destination; traceId: string; spans: ReadableSpan[] }> = [];
   flushes = 0;
+  waits: number[] = [];
   /** Set to make flush() wait, like a slow TraceRoot. */
   held?: Promise<void>;
   constructor() {
@@ -21,8 +22,9 @@ class RecordingSender extends Sender {
     this.sent.push({ destination, traceId, spans });
     return true;
   }
-  override async flush(): Promise<void> {
+  override async flush(ms: number): Promise<void> {
     this.flushes += 1;
+    this.waits.push(ms);
     await this.held;
   }
 }
@@ -96,6 +98,18 @@ describe("Capture", () => {
     expect(sender.sent.map((s) => s.spans[0]!.attributes["traceroot.trace.session_id"])).toEqual(["ses_a", "ses_b"]);
     expect(contentOf(sender.sent[0]!.spans)).toContain("SENTINEL-A");
     expect(contentOf(sender.sent[1]!.spans)).not.toContain("SENTINEL-B");
+  });
+
+  it("handles an event once although every directory's subscription delivers it", async () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    const [a, b] = [fakeContext("/a"), fakeContext("/b")];
+    capture.register(a.context);
+    capture.register(b.context);
+    for (const e of new Events("ses_1", "/a").readTurn("hi")) for (const c of [b, a]) c.live()[0]!.push(e);
+    await tick();
+    expect(sender.sent).toHaveLength(1);
+    expect(sender.sent[0]!.spans).toHaveLength(4);
   });
 
   it("does not capture a session whose directory is unknown", () => {
@@ -174,6 +188,33 @@ describe("Capture", () => {
       expect(sender.sent.map((s) => statusOf(s.spans))).toEqual(["interrupted: shutdown", undefined]);
       expect(sender.sent[1]!.traceId).toBe(sender.sent[0]!.traceId);
       expect(outputOf(sender.sent[1]!.spans)).toBe("done");
+      for (const s of sender.sent) {
+        expect(JSON.parse(String(s.spans[0]!.attributes["traceroot.span.metadata"])).host_version).toBe("2.5.0");
+      }
+    });
+
+    it("counts the time spent building running turns towards the cleanup's wait", async () => {
+      let now = 1_800_000_010_000;
+      const { sender, capture } = setup(() => now);
+      const enqueue = sender.enqueue.bind(sender);
+      sender.enqueue = (...args) => ((now += 300), enqueue(...args));
+      const clean = capture.register(fakeContext("/a").context);
+      for (const s of ["ses_1", "ses_2"]) for (const ev of opening(new Events(s, "/a"))) capture.handle(ev);
+      await clean();
+      expect(sender.waits).toEqual([1_300]);
+    });
+
+    it("stops debug logging when a reload turns it off", async () => {
+      const lines: string[] = [];
+      const capture = new Capture(env, new Logger((l) => lines.push(l)), new RecordingSender());
+      const other = capture.register(fakeContext("/b").context);
+      const clean = capture.register(fakeContext("/a", { debug: true }).context);
+      expect(lines.length).toBeGreaterThan(0);
+      await clean();
+      lines.length = 0;
+      capture.register(fakeContext("/a").context);
+      expect(lines).toEqual([]);
+      await other();
     });
 
     it("sends a turn that ends while the cleanup waits for sends", async () => {
@@ -345,6 +386,17 @@ describe("Capture", () => {
     expect(sender.sent).toHaveLength(2);
     expect(contentOf(sender.sent[0]!.spans)).toContain("SENTINEL-1");
     expect(contentOf(sender.sent[1]!.spans)).not.toContain("SENTINEL-2");
+  });
+
+  it("uses a session's latest directory for a turn that names none", () => {
+    const sender = new RecordingSender();
+    const capture = new Capture(env, new Logger(() => {}), sender);
+    capture.register(fakeContext("/a").context);
+    capture.register(fakeContext("/b", { captureContent: false }).context);
+    const e = new Events("ses_moved_idle", "/a");
+    for (const ev of [...e.readTurn("in a"), e.moved("/b"), e.started(), e.interrupted("user")]) capture.handle(ev);
+    const captured = sender.sent.map((s) => JSON.parse(String(s.spans[0]!.attributes["traceroot.span.metadata"])).content_captured);
+    expect(captured).toEqual([true, false]);
   });
 
   it("keeps a session's directory when another session's run enqueues work for it", () => {
