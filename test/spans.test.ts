@@ -175,6 +175,7 @@ describe("status", () => {
     for (const settings of [on, off]) {
       const spans = buildSpans(interim!, { settings, hostVersion: "2.5.0" });
       const message = "not finished: the turn was interrupted (shutdown)";
+      expect(spans.map((s) => s.events[0]?.attributes?.["exception.type"])).toEqual(["interrupted", "unfinished", "unfinished"]);
       expect(byType(spans, "LLM")[0]!.status).toEqual({ code: SpanStatusCode.ERROR, message });
       expect(byType(spans, "TOOL")[0]!.status).toEqual({ code: SpanStatusCode.ERROR, message });
       expect(meta(byType(spans, "LLM")[0]!)).toMatchObject({ finished: false });

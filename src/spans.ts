@@ -39,6 +39,9 @@ export function errorMessage(error: HostError, settings: Settings): string {
   return cut(`${head}: ${error.message}`, settings.maxChars)[0];
 }
 
+/** Why a span failed. TraceRoot reads a span's error type from its exception event. */
+type Failure = { type: string; message: string };
+
 type Draft = {
   name: string;
   spanId: string;
@@ -46,9 +49,7 @@ type Draft = {
   start: number;
   end: number;
   attributes: Attributes;
-  error?: string;
-  /** OpenCode's error type. TraceRoot reads a span's error type from its exception event. */
-  errorType?: string;
+  error?: Failure;
   ok: boolean;
 };
 
@@ -73,13 +74,13 @@ function readable(traceId: string, d: Draft): ReadableSpan {
       : undefined,
     startTime: start,
     endTime: end,
-    status: d.error !== undefined
-      ? { code: SpanStatusCode.ERROR, message: d.error.toWellFormed() }
+    status: d.error
+      ? { code: SpanStatusCode.ERROR, message: d.error.message.toWellFormed() }
       : { code: d.ok ? SpanStatusCode.OK : SpanStatusCode.UNSET },
     attributes: d.attributes,
     links: [],
-    events: d.errorType
-      ? [{ name: "exception", time: end, attributes: { "exception.type": d.errorType.toWellFormed() } }]
+    events: d.error
+      ? [{ name: "exception", time: end, attributes: { "exception.type": d.error.type.toWellFormed() } }]
       : [],
     duration: hrTime(endMs - d.start),
     ended: true,
@@ -114,9 +115,11 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
 
   // A step or tool still running when the execution ended did not succeed. The message names
   // only how the execution ended, never its error text, which can be content.
-  const unfinished = terminal.kind === "succeeded"
-    ? undefined
-    : `not finished: the turn ${terminal.kind === "failed" ? "failed" : `was interrupted (${terminal.reason})`}`;
+  const unfinished: Failure | undefined = terminal.kind === "succeeded" ? undefined : {
+    type: "unfinished",
+    message: `not finished: the turn ${terminal.kind === "failed" ? "failed" : `was interrupted (${terminal.reason})`}`,
+  };
+  const failure = (error: HostError): Failure => ({ type: error.type, message: errorMessage(error, settings) });
 
   const steps = [...turn.steps.values()].sort((a, b) => a.startedAt - b.startedAt);
   const toolsByStep = new Map<string, ToolCall[]>();
@@ -181,8 +184,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       start: step.startedAt,
       end: step.endedAt ?? terminal!.at,
       attributes: attrs,
-      error: step.error ? errorMessage(step.error, settings) : finished ? undefined : unfinished,
-      errorType: step.error?.type,
+      error: step.error ? failure(step.error) : finished ? undefined : unfinished,
       ok: finished && !step.error,
     };
   }
@@ -204,8 +206,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       start: tool.startedAt,
       end: tool.endedAt ?? fallbackEnd,
       attributes: attrs,
-      error: tool.error ? errorMessage(tool.error, settings) : finished ? undefined : unfinished,
-      errorType: tool.error?.type,
+      error: tool.error ? failure(tool.error) : finished ? undefined : unfinished,
       ok: finished && !tool.error,
     };
   }
@@ -227,8 +228,8 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     truncated: truncated || undefined,
   }));
   const rootError = terminal.kind === "failed"
-    ? errorMessage(terminal.error, settings)
-    : terminal.kind === "interrupted" ? `interrupted: ${terminal.reason}` : undefined;
+    ? failure(terminal.error)
+    : terminal.kind === "interrupted" ? { type: "interrupted", message: `interrupted: ${terminal.reason}` } : undefined;
   const root: Draft = {
     name: ROOT_NAME,
     spanId: rootId,
@@ -236,7 +237,6 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     end: Math.max(terminal.at, ...drafts.map((d) => d.end)),
     attributes: rootAttrs,
     error: rootError,
-    errorType: terminal.kind === "failed" ? terminal.error.type : undefined,
     ok: terminal.kind === "succeeded",
   };
   return [root, ...drafts].map((d) => readable(traceId, d));
