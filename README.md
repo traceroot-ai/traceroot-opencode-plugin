@@ -20,10 +20,13 @@ OpenCode Turn          AGENT  prompt, final answer, outcome
 Install [@traceroot-ai/opencode-plugin](https://www.npmjs.com/package/@traceroot-ai/opencode-plugin) from npm with OpenCode's plugin command:
 
 ```bash
+# OpenCode 2
 opencode plugin add @traceroot-ai/opencode-plugin
+# OpenCode 1
+opencode plugin @traceroot-ai/opencode-plugin --global
 ```
 
-Or add it to the `plugins` list in your `opencode.json` yourself:
+Or add it to your `opencode.json` yourself. The list is called `plugins` in OpenCode 2 and `plugin` in OpenCode 1:
 
 ```json
 {
@@ -35,7 +38,10 @@ If your organization manages OpenCode with a `plugin.use` policy, the policy mus
 
 ### Supported versions
 
-OpenCode 2.5.0 (plugin API v2) on Linux x64, in the CLI and the background service. Also tested on macOS arm64 with a stand-in model, not yet with a live provider. Other OpenCode 2 versions, the desktop app and Windows are not tested. OpenCode 1 is not supported yet: it does not load the plugin, and otherwise works as before.
+- **OpenCode 2:** tested with 2.5.0.
+- **OpenCode 1:** tested with 1.19.6, and more briefly with 1.17.11 and 1.18.34. Older versions may work.
+
+Both on Linux x64 and macOS arm64, in the terminal UI, `opencode run` and the background service or server. The desktop app and Windows are not tested.
 
 ### Uninstall
 
@@ -46,6 +52,8 @@ opencode plugin remove @traceroot-ai/opencode-plugin
 # or, if you installed a tag or version:
 opencode plugin remove @traceroot-ai/opencode-plugin@next
 ```
+
+OpenCode 1 has no command for this: delete the entry from the `plugin` list in your `opencode.json`.
 
 ---
 
@@ -68,11 +76,13 @@ export TRACEROOT_API_KEY="tr-..."
 # export TRACEROOT_HOST_URL="https://your-traceroot.example.com"
 ```
 
-OpenCode runs plugins inside a background service that keeps running between commands. It reads the environment when it starts, so restart it after changing these variables:
+OpenCode reads the environment when it starts. OpenCode 2 runs plugins inside a background service that keeps running between commands, so restart it after changing these variables:
 
 ```bash
 opencode service restart
 ```
+
+With OpenCode 1, quit OpenCode and start it again.
 
 <details>
 <summary>Optional settings</summary>
@@ -97,6 +107,16 @@ Plugin options go in the plugin's entry in `opencode.json`:
 }
 ```
 
+In OpenCode 1:
+
+```json
+{
+  "plugin": [
+    ["@traceroot-ai/opencode-plugin", { "captureContent": false }]
+  ]
+}
+```
+
 `TRACEROOT_ENABLED`, `TRACEROOT_OTLP_ENDPOINT` and `TRACEROOT_CAPTURE_TOOL_IO`, which some other traceroot integrations read, are not used here. To leave out tool input and output, turn content off.
 
 </details>
@@ -106,13 +126,13 @@ Plugin options go in the plugin's entry in `opencode.json`:
 - **The API key and host come only from the environment.** Plugin options in an `opencode.json` cannot set them, so a repository you open cannot send your key elsewhere. If `apiKey` or `hostUrl` appears in the options, it is ignored with a warning.
 - **Each directory has its own settings.** The strictest value wins: a `false` in the environment or in the options turns tracing or content off, and the smallest character limit applies. For these two switches, any value other than `true`, `1`, `yes` or `on` counts as `false`.
 - **A project can replace your global options.** If a project's `opencode.json` lists the plugin, your global entry for it does not apply there. To keep tracing or content off everywhere, use the environment: a repository cannot override it.
-- **Changed options apply from the next turn.** A running turn keeps its settings, and messages you send or queue meanwhile are part of it. To apply a change at once, interrupt the turn first. A restart during a turn is different: the part that OpenCode resumes afterwards has the new settings, so it is sent if you turned tracing or content on.
+- **Changed options apply from the next turn** in OpenCode 2, and after a restart in OpenCode 1. A running turn keeps its settings, and messages you send or queue meanwhile are part of it. To apply a change at once, interrupt the turn first. A restart during a turn is different: the part that OpenCode resumes afterwards has the new settings, so it is sent if you turned tracing or content on.
 - **A session that moves to another directory** gets the stricter settings of the two for that turn. The complete turn is sent only if the plugin runs in both, in the same version, with tracing on.
 
 ### Turn tracing off
 
-- **Everywhere:** set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn it back on.
-- **Without a restart:** set `"enabled": false` in the plugin's options. It applies from the next turn.
+- **Everywhere:** set `TRACE_TO_TRACEROOT=false` and restart OpenCode (OpenCode 2: `opencode service restart`). A repository cannot turn it back on.
+- **Without a restart (OpenCode 2):** set `"enabled": false` in the plugin's options. It applies from the next turn.
 - **For good:** [uninstall](#uninstall) the plugin.
 
 ---
@@ -129,10 +149,11 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
 
 - A turn is sent in the background when it ends. Tracing never changes the result of a turn.
 - Network errors, timeouts, HTTP 408, 429 and 5xx are retried, normally up to 3 attempts. Nothing is written to disk.
-- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The plugin's log lines say so, at most once a minute per reason, but OpenCode's background service does not show them (see [Troubleshooting](#troubleshooting)).
+- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The plugin's log lines say so, at most once a minute per reason, but OpenCode does not show them by default (see [Troubleshooting](#troubleshooting)).
 - When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
 - If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
-- OpenCode's background service resumes a turn that its exit interrupted when it starts again. The resumed part is usually a trace of its own in the same session. The earlier prompt is not repeated in it, and its metadata says `resumed_after_restart`, unless OpenCode resumed turns in several projects at once.
+- OpenCode 1 does not let plugins finish when its server (`opencode serve` or `opencode web`) is ended by a signal, such as Ctrl-C or `kill`. A turn that is running or still being sent is lost then.
+- OpenCode 2's background service resumes a turn that its exit interrupted when it starts again. The resumed part is usually a trace of its own in the same session. The earlier prompt is not repeated in it, and its metadata says `resumed_after_restart`, unless OpenCode resumed turns in several projects at once.
 
 ## Privacy
 
@@ -150,9 +171,10 @@ Only what appears in your traces is sent to your traceroot host. If your tools h
 
 ## Troubleshooting
 
-- **Nothing shows up in traceroot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment the OpenCode service started with, then run `opencode service restart`. If they are, look at the plugin's log lines: a wrong key, for example, drops every turn.
-- **See the plugin's log lines.** The background service does not show them. Run `opencode service stop && opencode serve --service --print-logs` and work in another terminal; stop it with Ctrl-C. If the command ends at once, an open OpenCode window has started the service again: close it first. For a single turn, use `opencode run --standalone --print-logs "hello"`. With `TRACEROOT_OPENCODE_DEBUG=true`, every delivered turn gets a line too. Lines start with `[traceroot]` and never contain your key or captured content.
-- **Is the plugin installed?** `opencode plugin list --builtin` lists it as `traceroot`. Right after a restart the list can be empty; run the command again after a few seconds.
+- **Nothing shows up in traceroot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment OpenCode started with, then restart OpenCode (OpenCode 2: `opencode service restart`). If they are, look at the plugin's log lines: a wrong key, for example, drops every turn.
+- **See the plugin's log lines in OpenCode 1.** They are in OpenCode's log, `~/.local/share/opencode/log/`. For a single turn, use `opencode run --print-logs "hello"`.
+- **See the plugin's log lines in OpenCode 2.** The background service does not show them. Run `opencode service stop && opencode serve --service --print-logs` and work in another terminal; stop it with Ctrl-C. If the command ends at once, an open OpenCode window has started the service again: close it first. For a single turn, use `opencode run --standalone --print-logs "hello"`. With `TRACEROOT_OPENCODE_DEBUG=true`, every delivered turn gets a line too. Lines start with `[traceroot]` and never contain your key or captured content.
+- **Is the plugin installed?** In OpenCode 2, `opencode plugin list --builtin` lists it as `traceroot`. Right after a restart the list can be empty; run the command again after a few seconds. OpenCode 1 writes `failed to load plugin` to its log when it cannot load it.
 - **A warning says traceroot answered with a redirect.** The plugin does not follow redirects. Set the host (`TRACEROOT_OPENCODE_HOST_URL` or `TRACEROOT_HOST_URL`) to your traceroot API address, for example its `https://` form.
 
 ## License
