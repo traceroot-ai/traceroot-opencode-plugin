@@ -1,3 +1,10 @@
 node_modules/
 dist/
 *.tgz
+*.log
+.DS_Store
+.env
+.env.*
+coverage/
+.idea/
+.vscode/
