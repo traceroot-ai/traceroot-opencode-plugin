@@ -90,6 +90,13 @@ describe("plugin entry", () => {
     expect(requests).toBe(expected);
   });
 
+  it("does nothing when OpenCode 1 calls setup too, with a context that has neither a directory nor events", async () => {
+    const { default: plugin } = await import("../src/index.js");
+    await plugin.setup({ options: {} } as HostContext)();
+    // No capture yet: the one that OpenCode 1's `server` call creates must be the first, so that it logs to OpenCode's log.
+    expect((globalThis as Record<symbol, unknown>)[Symbol.for(`traceroot.opencode.${PLUGIN_VERSION}`)]).toBeUndefined();
+  });
+
   it("delivers a finished turn although the plugin is reloaded while TraceRoot is failing", async () => {
     let status = 503;
     const accepted: boolean[] = [];

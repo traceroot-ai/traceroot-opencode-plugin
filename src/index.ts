@@ -22,8 +22,8 @@ function sharedCapture(log?: () => Logger): Capture {
 
 const plugin = {
   id: "traceroot",
-  /** OpenCode 2 calls this, once per directory. */
-  setup: (context: HostContext): Cleanup => sharedCapture().register(context),
+  /** OpenCode 2 calls this, once per directory. OpenCode 1 does as well, with a context that has no events. */
+  setup: (context: HostContext): Cleanup => ("event" in context ? sharedCapture().register(context) : async () => {}),
   /** OpenCode 1 calls this instead. */
   server: async (input: V1Input, options?: Record<string, unknown>): Promise<V1Hooks> =>
     connectV1(input, options, sharedCapture(() => v1Logger(input))),
