@@ -35,6 +35,19 @@ describe("resolveSettings", () => {
     expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "true", TRACEROOT_OPENCODE_CAPTURE_CONTENT: "false" }, [{}], true).captureContent).toBe(false);
   });
 
+  it("takes a switch value it cannot read for off, and an empty one for not set", () => {
+    const on = { TRACE_TO_TRACEROOT: "true" };
+    for (const value of ["disabled", "flase", 0, null, {}]) {
+      expect(resolveSettings(on, [{ captureContent: value }], true).captureContent).toBe(false);
+      expect(resolveSettings(on, [{ enabled: value }], true).enabled).toBe(false);
+    }
+    expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "disabled" }, [{}], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACEROOT_OPENCODE_CAPTURE_CONTENT: "never" }, [{}], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "disabled" }, [{ enabled: true }], true).enabled).toBe(false);
+    const empty = resolveSettings({ ...on, TRACEROOT_CAPTURE_CONTENT: " " }, [{ captureContent: "", enabled: "" }], true);
+    expect(empty).toMatchObject({ enabled: true, captureContent: true });
+  });
+
   it("takes the smallest valid character limit", () => {
     expect(resolveSettings({}, [{}], true).maxChars).toBe(20_000);
     expect(resolveSettings({ TRACEROOT_OPENCODE_MAX_CHARS: "500" }, [{ maxChars: 900 }], true).maxChars).toBe(500);

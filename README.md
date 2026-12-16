@@ -74,7 +74,7 @@ Plugin options go in the plugin's entry in `opencode.json`:
 }
 ```
 
-- **Each directory has its own settings.** The strictest value wins: a `false` in the environment or in the options turns tracing or content off, and the smallest character limit applies.
+- **Each directory has its own settings.** The strictest value wins: a `false` in the environment or in the options turns tracing or content off, and the smallest character limit applies. For these two switches, any value other than `true`, `1`, `yes` or `on` counts as `false`.
 - **A project can replace your global options.** If a project's `opencode.json` lists the plugin, your global entry for it does not apply there. To keep tracing or content off everywhere, use the environment: a repository cannot override it.
 - **Changed options apply from the next turn.** A running turn keeps its settings, and messages you send or queue meanwhile are part of it. To apply a change at once, interrupt the turn first.
 - **A session that moves to another directory** gets the stricter settings of the two for that turn. The complete turn is sent only if the plugin runs in both, in the same version, with tracing on.
