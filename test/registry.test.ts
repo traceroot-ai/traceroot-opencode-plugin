@@ -364,6 +364,80 @@ describe("Capture", () => {
     });
   });
 
+  describe("a turn that OpenCode resumes at its start, before it loads the plugin", () => {
+    const rest = (e: Events) => [e.stepStarted("s"), e.text("s", "SECRET"), e.stepEnded("s"), e.succeeded()];
+    function setup(uptime = 2) {
+      const sender = new RecordingSender();
+      return { sender, capture: new Capture(env, new Logger(() => {}), sender, Date.now, () => uptime) };
+    }
+    const metadataOf = (spans: ReadableSpan[]) => JSON.parse(String(spans[0]!.attributes["traceroot.span.metadata"]));
+
+    it("is sent from its next model call on, marked as resumed, with its directory's settings", () => {
+      const { sender, capture } = setup();
+      capture.register(fakeContext("/a").context);
+      capture.register(fakeContext("/b", { captureContent: false }).context);
+      for (const directory of ["/a", "/b"]) for (const ev of rest(new Events(`ses_${directory}`, directory))) capture.handle(ev);
+      expect(sender.sent.map((s) => s.spans.length)).toEqual([2, 2]);
+      for (const s of sender.sent) expect(metadataOf(s.spans)).toMatchObject({ resumed_after_restart: true, terminal: "succeeded" });
+      expect(contentOf(sender.sent[0]!.spans)).toContain("SECRET");
+      expect(contentOf(sender.sent[1]!.spans)).not.toContain("SECRET");
+    });
+
+    it("is sent as interrupted when OpenCode closes again", async () => {
+      const { sender, capture } = setup();
+      const clean = capture.register(fakeContext("/a").context);
+      capture.handle(new Events("ses_1", "/a").stepStarted("s"));
+      await clean();
+      expect(metadataOf(sender.sent[0]!.spans)).toMatchObject({ resumed_after_restart: true, interrupted_reason: "shutdown" });
+    });
+
+    it("leaves the session's next turn unmarked", () => {
+      const { sender, capture } = setup();
+      capture.register(fakeContext("/a").context);
+      const e = new Events("ses_1", "/a");
+      for (const ev of [...rest(e), ...e.readTurn("next", "m2", "s2")]) capture.handle(ev);
+      expect(sender.sent.map((s) => metadataOf(s.spans).resumed_after_restart)).toEqual([true, undefined]);
+    });
+
+    // In each of these the plugin may have missed the start for another reason: tracing was off or the plugin not there.
+    it.each<[string, (capture: Capture) => void | Promise<void>, number?]>([
+      ["the plugin is added to an OpenCode that has been running", (c) => void c.register(fakeContext("/a").context), 600],
+      ["tracing is turned on in the options", async (c) => {
+        await c.register(fakeContext("/a", { enabled: false }).context)();
+        c.register(fakeContext("/a").context);
+      }],
+      ["tracing is turned on before the old instance is gone", async (c) => {
+        const clean = c.register(fakeContext("/a", { enabled: false }).context);
+        c.register(fakeContext("/a").context);
+        await clean();
+      }],
+      ["the plugin was removed and added back", async (c) => {
+        await c.register(fakeContext("/a").context)();
+        c.register(fakeContext("/a").context);
+      }],
+      ["tracing is on in another directory only", (c) => {
+        c.register(fakeContext("/a", { enabled: false }).context);
+        c.register(fakeContext("/b").context);
+      }],
+    ])("is not assumed when %s", async (_, prepare, uptime) => {
+      const { sender, capture } = setup(uptime);
+      await prepare(capture);
+      for (const ev of rest(new Events("ses_1", "/a"))) capture.handle(ev);
+      expect(sender.sent).toHaveLength(0);
+    });
+
+    it("is not assumed after OpenCode ended the event stream", async () => {
+      const { sender, capture } = setup();
+      const a = fakeContext("/a");
+      capture.register(a.context);
+      a.live()[0]!.end();
+      await new Promise((r) => setTimeout(r, RESUBSCRIBE_DELAY_MS + 50));
+      expect(a.live()).toHaveLength(1);
+      for (const ev of rest(new Events("ses_1", "/a"))) capture.handle(ev);
+      expect(sender.sent).toHaveLength(0);
+    });
+  });
+
   it("learns a session's directory from session.created", () => {
     const sender = new RecordingSender();
     const capture = new Capture(env, new Logger(() => {}), sender);

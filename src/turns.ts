@@ -48,7 +48,7 @@ export type Terminal =
 /** One OpenCode execution: everything between session.execution.started and its terminal event. */
 export type Turn = {
   sessionID: string;
-  /** Stable per execution: the session's durable sequence number of execution.started. */
+  /** Stable per execution: the session's durable sequence number of execution.started, or of the step it was joined at. */
   key: string;
   startedAt: number;
   prompts: string[];
@@ -56,6 +56,8 @@ export type Turn = {
   /** By step and call id: a provider can reuse a call id in a later step. */
   tools: Map<string, ToolCall>;
   terminal?: Terminal;
+  /** Joined while it ran, because OpenCode resumed it before the plugin was loaded: what came before is missing. */
+  resumed?: boolean;
   /**
    * Set by the capture: the settings merged (strictest wins) from each directory the execution ran
    * in where the plugin was running, and the directories it ran in where the plugin was not running yet.
@@ -85,6 +87,8 @@ export const SUBSCRIBED_TYPES = [
 
 type SessionState = {
   open?: Turn;
+  /** The end of an execution was seen, so the start of every later one is seen too. */
+  ended?: boolean;
   inbox: Map<string, string>;
   /** Tool names seen before their call event, by step and call id. */
   toolNames: Map<string, string>;
@@ -100,6 +104,7 @@ const MAX_SESSIONS = 512;
 
 type Data = Record<string, unknown>;
 const asData = (v: unknown): Data => (v && typeof v === "object" ? (v as Data) : {});
+const keyOf = (event: HostEvent): string => (event.durable ? String(event.durable.seq) : event.id);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
@@ -156,14 +161,17 @@ export class TurnAssembler {
     }
   }
 
-  /** Feeds one event. Returns the turn it completed, if any. */
-  handle(event: HostEvent): Turn | undefined {
+  /**
+   * Feeds one event. Returns the turn it completed, if any. With `joinRunning`, a step of an
+   * execution whose start was not seen opens a turn, unless the session already ended one.
+   */
+  handle(event: HostEvent, joinRunning = false): Turn | undefined {
     const data = asData(event.data);
     const sessionID = str(data.sessionID);
     if (!sessionID) return undefined;
     const s = this.session(sessionID);
     s.events += 1;
-    const turn = s.open;
+    let turn = s.open;
     const at = event.created;
 
     switch (event.type) {
@@ -187,10 +195,7 @@ export class TurnAssembler {
         return undefined;
       }
       case "session.execution.started": {
-        const key = event.durable ? String(event.durable.seq) : event.id;
-        s.open = {
-          sessionID, key, startedAt: at, prompts: [], steps: new Map(), tools: new Map(),
-        };
+        this.open(s, sessionID, keyOf(event), at);
         return undefined;
       }
       case "session.execution.succeeded":
@@ -201,6 +206,10 @@ export class TurnAssembler {
         return this.close(s, turn, { kind: "interrupted", at, reason: str(data.reason) ?? "unknown", synthesized: false });
     }
 
+    if (!turn && joinRunning && !s.ended && event.type === "session.step.started") {
+      turn = this.open(s, sessionID, keyOf(event), num(data.started) ?? at);
+      turn.resumed = true;
+    }
     if (!turn) return undefined;
     const stepId = str(data.assistantMessageID);
     const toolKey = stepId && str(data.id) ? `${stepId}:${str(data.id)}` : undefined;
@@ -306,7 +315,13 @@ export class TurnAssembler {
     }
   }
 
+  private open(s: SessionState, sessionID: string, key: string, startedAt: number): Turn {
+    s.open = { sessionID, key, startedAt, prompts: [], steps: new Map(), tools: new Map() };
+    return s.open;
+  }
+
   private close(s: SessionState, turn: Turn | undefined, terminal: Terminal): Turn | undefined {
+    s.ended = true;
     if (!turn) return undefined;
     turn.terminal = terminal;
     s.open = undefined;

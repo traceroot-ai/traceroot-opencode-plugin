@@ -224,6 +224,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     terminal: terminal.kind,
     interrupted_reason: terminal.kind === "interrupted" ? terminal.reason : undefined,
     end_synthesized: terminal.kind === "interrupted" && terminal.synthesized ? true : undefined,
+    resumed_after_restart: turn.resumed,
     content_captured: content,
     truncated: truncated || undefined,
   }));

@@ -104,6 +104,7 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
 - A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The log warns about it, at most once a minute per reason.
 - When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
 - If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
+- OpenCode's background service resumes a turn that its exit interrupted when it starts again. The resumed part is a trace of its own in the same session. It has no prompt, and its metadata says `resumed_after_restart`.
 
 ## Turn tracing off
 

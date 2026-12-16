@@ -40,6 +40,33 @@ describe("TurnAssembler", () => {
     expect(next!.prompts).toEqual(["next prompt"]);
   });
 
+  describe("a turn that was already running when the plugin was loaded", () => {
+    const rest = (e: Events) => [e.stepStarted("m"), e.text("m", "done"), e.stepEnded("m"), e.succeeded()];
+
+    it("is joined at its next step, on request, and marked as resumed", () => {
+      const e = new Events();
+      const a = new TurnAssembler();
+      const events = rest(e);
+      const turn = events.map((ev) => a.handle(ev, true)).find((t) => t !== undefined)!;
+      expect(turn).toMatchObject({ resumed: true, prompts: [], key: String(events[0]!.durable!.seq) });
+      expect(turn.startedAt).toBe(turn.steps.get("m")!.startedAt);
+      expect(turn.terminal?.kind).toBe("succeeded");
+    });
+
+    it("is not joined otherwise", () => {
+      expect(run(rest(new Events()))).toEqual([]);
+    });
+
+    it("is not joined in a session that already started or ended a turn", () => {
+      for (const before of [(e: Events) => e.readTurn("seen"), (e: Events) => [e.interrupted("user")]]) {
+        const e = new Events();
+        const a = new TurnAssembler();
+        for (const ev of before(e)) a.handle(ev, true);
+        expect(rest(e).map((ev) => a.handle(ev, true)).filter((t) => t !== undefined)).toEqual([]);
+      }
+    });
+  });
+
   it("records failure and interruption", () => {
     const e = new Events();
     const a = new TurnAssembler();
