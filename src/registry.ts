@@ -66,8 +66,7 @@ export class Capture {
   private silentSince?: number;
   /**
    * Directories the plugin has run in since OpenCode started. A running turn there whose start was
-   * not seen is one that OpenCode resumed. Unset once any instance or subscription is gone: from
-   * then on a start can be missed because tracing was off, and such a turn must stay unsent.
+   * not seen is one that OpenCode resumed. Unset by endStartup().
    */
   private sinceStartup?: Set<string> = new Set();
 
@@ -80,6 +79,15 @@ export class Capture {
     private readonly uptime: () => number = () => process.uptime(),
   ) {
     this.destination = readDestination(env);
+  }
+
+  /**
+   * From now on a running turn whose start was not seen is not taken for a resumed one. Called once
+   * any instance or subscription is gone: the start can then have been missed because tracing was
+   * off or another version ran, and such a turn must stay unsent.
+   */
+  endStartup(): void {
+    this.sinceStartup = undefined;
   }
 
   register(context: HostContext): Cleanup {
@@ -113,7 +121,7 @@ export class Capture {
    */
   private async unregister(instance: Instance): Promise<void> {
     const started = performance.now();
-    this.sinceStartup = undefined;
+    this.endStartup();
     this.live -= 1;
     if (this.live === 0) {
       this.forgetUnheardTurns();
@@ -203,7 +211,7 @@ export class Capture {
   private subscriptionClosed(place: Place): void {
     place.subscriber = undefined;
     place.stop = undefined;
-    this.sinceStartup = undefined;
+    this.endStartup();
     if (![...this.places.values()].some((p) => p.stop)) this.silentSince = this.now();
   }
 

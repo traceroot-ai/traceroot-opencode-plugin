@@ -44,8 +44,9 @@ describe("plugin entry", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     process.env = { ...saved };
-    delete (globalThis as Record<symbol, unknown>)[Symbol.for(`traceroot.opencode.${PLUGIN_VERSION}`)];
+    for (const key of ["", ".9.9.9", `.${PLUGIN_VERSION}`]) delete (globalThis as Record<symbol, unknown>)[Symbol.for(`traceroot.opencode${key}`)];
   });
 
   it("shares one capture between two loaded copies of the plugin, but not with another version", async () => {
@@ -67,6 +68,26 @@ describe("plugin entry", () => {
     await cleanB();
     const keys = Object.getOwnPropertySymbols(globalThis).map((k) => k.description ?? "").filter((d) => d.startsWith("traceroot.opencode."));
     expect(keys).toEqual([`traceroot.opencode.${PLUGIN_VERSION}`]);
+  });
+
+  it.each([[false, 1], [true, 0]])("takes a running turn for a resumed one, unless it replaced another version: %s", async (replaced, expected) => {
+    vi.spyOn(process, "uptime").mockReturnValue(5);
+    let requests = 0;
+    vi.stubGlobal("fetch", async () => (requests++, new Response(null, { status: 200 })));
+    if (replaced) {
+      vi.resetModules();
+      vi.doMock("../src/version.js", () => ({ PLUGIN_NAME: "p", PLUGIN_VERSION: "9.9.9" }));
+      await (await import("../src/index.js")).default.setup(context("/a").ctx)();
+      vi.doUnmock("../src/version.js");
+    }
+    vi.resetModules();
+    const { default: plugin } = await import("../src/index.js");
+    const a = context("/a");
+    plugin.setup(a.ctx);
+    const e = new Events("ses_running", "/a");
+    a.push([e.stepStarted("s"), e.stepEnded("s"), e.succeeded()]);
+    await tick(30);
+    expect(requests).toBe(expected);
   });
 
   it("delivers a finished turn although the plugin is reloaded while TraceRoot is failing", async () => {

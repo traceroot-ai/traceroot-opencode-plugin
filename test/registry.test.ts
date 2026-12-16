@@ -366,7 +366,7 @@ describe("Capture", () => {
 
   describe("a turn that OpenCode resumes at its start, before it loads the plugin", () => {
     const rest = (e: Events) => [e.stepStarted("s"), e.text("s", "SECRET"), e.stepEnded("s"), e.succeeded()];
-    function setup(uptime = 2) {
+    function setup(uptime = 59) {
       const sender = new RecordingSender();
       return { sender, capture: new Capture(env, new Logger(() => {}), sender, Date.now, () => uptime) };
     }
@@ -401,7 +401,7 @@ describe("Capture", () => {
 
     // In each of these the plugin may have missed the start for another reason: tracing was off or the plugin not there.
     it.each<[string, (capture: Capture) => void | Promise<void>, number?]>([
-      ["the plugin is added to an OpenCode that has been running", (c) => void c.register(fakeContext("/a").context), 600],
+      ["the plugin is added to an OpenCode that has been running", (c) => void c.register(fakeContext("/a").context), 61],
       ["tracing is turned on in the options", async (c) => {
         await c.register(fakeContext("/a", { enabled: false }).context)();
         c.register(fakeContext("/a").context);
@@ -423,6 +423,15 @@ describe("Capture", () => {
       const { sender, capture } = setup(uptime);
       await prepare(capture);
       for (const ev of rest(new Events("ses_1", "/a"))) capture.handle(ev);
+      expect(sender.sent).toHaveLength(0);
+    });
+
+    it("is not assumed when the session moves here from a directory that does not trace", () => {
+      const { sender, capture } = setup();
+      capture.register(fakeContext("/a").context);
+      // The turn started in /off, where the plugin is not installed, and runs a command there when it moves.
+      const e = new Events("ses_1", "/off");
+      for (const ev of [e.toolSuccess("s0", "c", "SECRET"), e.moved("/a"), ...rest(e)]) capture.handle(ev);
       expect(sender.sent).toHaveLength(0);
     });
 

@@ -87,8 +87,11 @@ export const SUBSCRIBED_TYPES = [
 
 type SessionState = {
   open?: Turn;
-  /** The end of an execution was seen, so the start of every later one is seen too. */
-  ended?: boolean;
+  /**
+   * A turn whose start was not seen is not one that OpenCode resumed here: an execution already
+   * ended, or the session moved and ran in a directory whose settings are not known.
+   */
+  notResumed?: boolean;
   inbox: Map<string, string>;
   /** Tool names seen before their call event, by step and call id. */
   toolNames: Map<string, string>;
@@ -163,7 +166,7 @@ export class TurnAssembler {
 
   /**
    * Feeds one event. Returns the turn it completed, if any. With `joinRunning`, a step of an
-   * execution whose start was not seen opens a turn, unless the session already ended one.
+   * execution whose start was not seen opens a turn, unless the session already ended one or moved.
    */
   handle(event: HostEvent, joinRunning = false): Turn | undefined {
     const data = asData(event.data);
@@ -206,7 +209,8 @@ export class TurnAssembler {
         return this.close(s, turn, { kind: "interrupted", at, reason: str(data.reason) ?? "unknown", synthesized: false });
     }
 
-    if (!turn && joinRunning && !s.ended && event.type === "session.step.started") {
+    if (event.type === "session.moved") s.notResumed = true;
+    if (!turn && joinRunning && !s.notResumed && event.type === "session.step.started") {
       turn = this.open(s, sessionID, keyOf(event), num(data.started) ?? at);
       turn.resumed = true;
     }
@@ -321,7 +325,7 @@ export class TurnAssembler {
   }
 
   private close(s: SessionState, turn: Turn | undefined, terminal: Terminal): Turn | undefined {
-    s.ended = true;
+    s.notResumed = true;
     if (!turn) return undefined;
     turn.terminal = terminal;
     s.open = undefined;
