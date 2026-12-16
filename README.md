@@ -38,8 +38,8 @@ If your organization manages OpenCode with a `plugin.use` policy, the policy mus
 
 ### Supported versions
 
-- **OpenCode 2:** tested with 2.5.0.
-- **OpenCode 1:** tested with 1.19.6, and more briefly with 1.17.11 and 1.18.34. Older versions may work.
+- **OpenCode 2:** tested with 2.5.0, and more briefly with 2.5.1.
+- **OpenCode 1.17 or later:** tested with 1.19.6, and more briefly with 1.17.11 and 1.18.34. Older versions can lose turns, because they exit without waiting for plugins.
 
 Both on Linux x64 and macOS arm64, in the terminal UI, `opencode run` and the background service or server. The desktop app and Windows are not tested.
 
