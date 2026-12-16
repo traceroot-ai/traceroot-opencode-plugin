@@ -24,6 +24,8 @@ export type HostContext = {
   readonly app: { readonly version: string };
   readonly location: HostLocation;
   readonly options: Readonly<Record<string, unknown>>;
+  /** OpenCode 1: the instance's turns have ended when it is cleaned up, and another one may already run in its directory. */
+  readonly endsTurns?: boolean;
   readonly event: {
     subscribe(options: { types: ReadonlyArray<SubscribedType>; signal: AbortSignal }): AsyncIterable<unknown>;
   };

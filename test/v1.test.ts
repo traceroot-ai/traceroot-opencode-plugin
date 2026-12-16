@@ -20,22 +20,24 @@ const ENV = { TRACE_TO_TRACEROOT: "true", TRACEROOT_API_KEY: "k" };
 function host(env: Record<string, string> = ENV) {
   const turns: ReadableSpan[][] = [];
   const log: string[] = [];
+  let flushes = 0;
   const sender = new (class extends Sender {
     override enqueue(_d: Destination, _t: string, spans: ReadableSpan[]) { return turns.push(spans) > 0; }
+    override async flush() { flushes += 1; }
   })(new Logger(() => {}));
   const capture = new Capture(env, new Logger((line) => log.push(line)), sender);
   const client = { app: { log: async () => true }, _client: { get: async () => ({ data: { version: "1.19.6" } }) } };
   const open = (directory = DIR, options?: Record<string, unknown>) => {
     const hooks = connectV1({ directory, client }, options, capture);
     const play = async (events: Array<V1Event & { at?: number }>) => {
-      for (const { at, type, properties } of events) {
+      for (const { at, ...event } of events) {
         vi.setSystemTime(at ?? Date.now() + 10);
-        await hooks.event({ event: { type, properties } });
+        await hooks.event({ event });
       }
     };
     return { ...hooks, play };
   };
-  return { turns, log, open, capture };
+  return { turns, log, open, flushes: () => flushes };
 }
 
 const attr = (span: ReadableSpan, key: string) => span.attributes[`traceroot.span.${key}`];
@@ -53,8 +55,9 @@ class V1Events {
   busy = () => this.ev("session.status", { status: { type: "busy" } });
   idle = () => [this.ev("session.status", { status: { type: "idle" } }), this.ev("session.idle", {})];
   error = (name: string, message = "SECRET") => this.ev("session.error", { error: { name, data: { message } } });
-  prompt = (id: string, text: string) => [
-    this.ev("message.updated", { info: { id, sessionID: this.sessionID, role: "user" } }), this.part(id, { type: "text", text }),
+  created = (at: number) => this.ev("session.created", { info: { id: this.sessionID, time: { created: at } } });
+  prompt = (id: string, text: string, at = Date.now()) => [
+    this.ev("message.updated", { info: { id, sessionID: this.sessionID, role: "user", time: { created: at } } }), this.part(id, { type: "text", text }),
   ];
   call = (id: string, more: Record<string, unknown> = {}) => this.ev("message.updated", {
     info: {
@@ -212,6 +215,103 @@ describe("OpenCode 1", () => {
     expect(turns[0]!.map(error)).toEqual([expect.stringContaining("bad key"), expect.stringContaining("bad key")]);
     await project.play([e.done("a1"), ...e.idle()]);
     expect(turns).toHaveLength(1);
+  });
+
+  it("does not take the prompts that a fork copies for new ones", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    const now = Date.now();
+    await open().play([
+      e.created(now), ...e.prompt("u1", "old", now - 9_000), ...e.step("a1"), e.done("a1"), ...e.prompt("u2", "old and never answered", now - 5_000),
+      ...e.prompt("u3", "new", now + 1), e.busy(), ...e.step("a3"), e.done("a3"), ...e.idle(),
+    ]);
+    expect(turns.map((t) => attr(t[0]!, "input"))).toEqual(["new"]);
+  });
+
+  it("keeps a prompt sent right after a stop out of the stopped turn", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    await open().play([
+      ...e.prompt("u1", "one"), e.busy(), ...e.step("a1"), e.error("MessageAbortedError"), ...e.idle(),
+      ...e.prompt("u2", "two"), e.busy(), e.call("a2"), e.done("a1", { error: { name: "MessageAbortedError", data: { message: "Aborted" } } }),
+      e.part("a2", { type: "step-start" }), e.done("a2"), ...e.idle(),
+    ]);
+    expect(turns.map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal, kinds(t).length])).toEqual([["one", "interrupted", 2], ["two", "succeeded", 2]]);
+  });
+
+  it("does the same when the stopped turn had not reached the model yet", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    await open().play([
+      ...e.prompt("u1", "one"), e.busy(), e.call("a1"), e.error("MessageAbortedError"), ...e.idle(),
+      ...e.prompt("u2", "two"), e.busy(), ...e.step("a2"), e.done("a2"), ...e.idle(),
+    ]);
+    expect(turns.map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal])).toEqual([["one", "interrupted"], ["two", "succeeded"]]);
+  });
+
+  it("takes the prompt that OpenCode repeats after a compaction once", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    await open().play([
+      ...e.prompt("u1", "one"), e.busy(), ...e.step("a1"), e.error("ContextOverflowError"), e.done("a1"), ...e.step("a2"), e.done("a2", { summary: true }),
+      ...e.prompt("u2", "one"), ...e.prompt("u3", "typed meanwhile"), ...e.step("a3"), e.done("a3"), ...e.idle(),
+    ]);
+    expect(turns.map((t) => attr(t[0]!, "input"))).toEqual(["one\n\ntyped meanwhile"]);
+  });
+
+  it("leaves shell mode out although a message waits for the next turn, which then gets it", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    const shell = e.part("a1", { type: "tool", tool: "bash", callID: "c", state: { status: "completed", input: { command: "ls" }, output: "x", time: { start: 1, end: 2 } } });
+    await open().play([
+      ...e.prompt("u0", "context"), e.busy(), e.call("a1"), shell, e.done("a1"), ...e.idle(),
+      ...e.prompt("u1", "one"), e.busy(), ...e.step("a2"), e.done("a2"), ...e.idle(),
+    ]);
+    expect(turns.map((t) => [attr(t[0]!, "input"), ...kinds(t)])).toEqual([["context\n\none", "AGENT OpenCode Turn", "LLM m"]]);
+  });
+
+  it("marks a turn failed when OpenCode breaks off before the model call, and interrupted when the user stops it", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    await open().play([...e.prompt("u1", "one"), e.busy(), e.call("a1"), ...e.idle(), ...e.prompt("u2", "two"), e.busy(), ...e.idle()]);
+    expect(turns.map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal])).toEqual([["one", "failed"], ["two", "interrupted"]]);
+  });
+
+  it("hands a directory over to the instance that OpenCode sets up before it closes the old one", async () => {
+    const { turns, open, flushes } = host();
+    const e = new V1Events();
+    const old = open();
+    const both = async (next: typeof old, events: V1Event[]) => { for (const x of events) { await old.play([x]); await next.play([x]); } };
+    await old.play([...e.prompt("u1", "cut off"), e.busy(), ...e.step("a1")]);
+    const next = open();
+    const other = new V1Events("ses_2");
+    await both(next, [...other.prompt("u2", "goes on"), other.busy(), ...other.step("a2")]);
+    await old.dispose();
+    expect(flushes()).toBe(1);
+    expect(turns.map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal])).toEqual([["cut off", "interrupted"]]);
+    await both(next, [other.done("a2"), ...other.idle()]);
+    expect(turns.slice(1).map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal, ...kinds(t)])).toEqual([["goes on", "succeeded", "AGENT OpenCode Turn", "LLM m"]]);
+  });
+
+  it("does not blame an unrelated error when the directory closes during a call", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    const project = open();
+    await project.play([...e.prompt("u1", "one"), e.busy(), ...e.step("a1"), e.error("UnknownError", "failed to read file")]);
+    await project.dispose();
+    expect(meta(turns[0]![0]!)).toMatchObject({ terminal: "interrupted", interrupted_reason: "shutdown" });
+  });
+
+  it("gives a turn the same trace id in every copy of the plugin", async () => {
+    const ids = await Promise.all([0, 1].map(async (skip) => {
+      const { turns, open } = host();
+      const e = new V1Events();
+      const before = new V1Events("ses_before");
+      const events = [...e.prompt("u1", "one"), { ...e.busy(), id: "evt_busy" }, ...e.step("a1"), e.done("a1"), ...e.idle()];
+      await open().play(skip ? events : [...before.prompt("u", "x"), before.busy(), ...events]);
+      return turns[0]![0]!.spanContext().traceId;
+    }));
+    expect(ids[0]).toBe(ids[1]);
   });
 
   it("ends the running turn of a session that is deleted", async () => {

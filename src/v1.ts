@@ -14,7 +14,7 @@ export type V1Input = {
     };
   };
 };
-export type V1Event = { readonly type: string; readonly properties: unknown };
+export type V1Event = { readonly id?: string; readonly type: string; readonly properties: unknown };
 export type V1Hooks = { event(input: { event: V1Event }): Promise<void>; dispose: Cleanup };
 
 type Data = Record<string, unknown>;
@@ -22,11 +22,13 @@ const asData = (v: unknown): Data => (v && typeof v === "object" ? (v as Data) :
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
-/** One assistant message. It is a model call once OpenCode opens a step in it; a command's subagent call has none. */
+/** One assistant message. It is a model call once OpenCode opens a step in it. */
 type Call = {
   id: string;
   info: Data;
   opened: boolean;
+  /** Without a step: the command a user ran in shell mode, and not the subagent of a command. */
+  shell?: boolean;
   /** The end last passed on, to pass a later change on once. */
   ended?: string;
   texts: Map<string, number>;
@@ -35,20 +37,26 @@ type Call = {
 
 /** From "busy" until the session is idle for good. */
 type Run = {
+  id?: string;
   startedAt: number;
+  /** Passed on as a turn. */
   published: boolean;
+  prompts: Set<string>;
   calls: Map<string, Call>;
   last?: Call;
   /** The session's latest error that no completed call explains. */
   error?: unknown;
   /** Reported idle once, with the failed call still to be completed. */
   idle?: boolean;
+  /** Started after another instance took the directory over: that one ends it. */
+  handedOver?: boolean;
 };
 
 type Session = {
+  createdAt: number;
   run?: Run;
   users: Set<string>;
-  /** Prompts that no run has taken up yet, by part id. */
+  /** Prompts that no turn has taken up yet, by part id. */
   waiting: Map<string, string>;
 };
 
@@ -69,6 +77,7 @@ export class V1Translator {
   private readonly sessions = new Map<string, Session>();
   private n = 0;
   private closed = false;
+  private handedOver = false;
 
   constructor(private readonly directory: string, private readonly now: () => number = Date.now) {}
 
@@ -85,7 +94,7 @@ export class V1Translator {
       case "session.status": {
         const status = str(asData(p.status).type);
         const call = s.run?.last;
-        if (status === "busy") this.start(s, emit);
+        if (status === "busy") this.start(s, event.id, emit);
         else if (status === "idle") this.idle(s, emit);
         else if (status === "retry" && call && !call.ended) {
           this.open(s, call, emit);
@@ -96,6 +105,9 @@ export class V1Translator {
       case "session.error":
         if (s.run) s.run.error = p.error;
         break;
+      case "session.created":
+        s.createdAt = num(asData(info.time).created) ?? 0;
+        break;
       case "session.deleted":
         if (s.run) {
           s.run.error ??= { name: ABORTED };
@@ -104,7 +116,7 @@ export class V1Translator {
         this.sessions.delete(id);
         break;
       case "message.updated":
-        if (info.role === "user") this.user(s, str(info.id));
+        if (info.role === "user") this.user(s, info);
         else if (info.role === "assistant" && s.run) this.assistant(s, info, emit);
         break;
       case "message.part.updated":
@@ -115,54 +127,60 @@ export class V1Translator {
     return out;
   }
 
-  /** Ends the running turns: OpenCode stops them when it closes the directory, and passes no more events on. */
+  /** Another instance runs in the directory from now on, and sees the turns that start from now on too. */
+  handOver(): void {
+    this.handedOver = true;
+  }
+
+  /** Ends the running turns, which OpenCode stops when it closes the directory, except those handed over. */
   close(): HostEvent[] {
     const out: HostEvent[] = [];
-    for (const [id, s] of this.sessions) if (s.run) this.end(s, this.emitter(id, out), "shutdown");
+    for (const [id, s] of this.sessions) if (s.run && !s.run.handedOver) this.end(s, this.emitter(id, out), "shutdown");
     this.closed = true;
     return out;
   }
 
   private emitter(sessionID: string, out: HostEvent[]): Emit {
-    return (type, created, data = {}) => {
+    return (type, created, data = {}, id) => {
       this.n += 1;
-      out.push({ id: `v1:${sessionID}:${this.n}:${created}`, created, type, location: { directory: this.directory }, data: { sessionID, ...data } });
+      out.push({ id: `v1:${id ?? `${sessionID}:${this.n}:${created}`}`, created, type, location: { directory: this.directory }, data: { sessionID, ...data } });
     };
   }
 
   private session(id: string): Session {
-    let s = this.sessions.get(id);
-    if (!s) {
-      if (this.sessions.size >= MAX_SESSIONS) {
-        for (const [old, { run }] of this.sessions) {
-          if (run) continue;
-          this.sessions.delete(old);
-          break;
-        }
+    const s = this.sessions.get(id) ?? { createdAt: 0, users: new Set(), waiting: new Map() };
+    // Re-inserted, so the sessions seen most recently are forgotten last.
+    this.sessions.delete(id);
+    if (this.sessions.size >= MAX_SESSIONS) {
+      for (const [old, { run }] of this.sessions) {
+        if (run) continue;
+        this.sessions.delete(old);
+        break;
       }
-      s = { users: new Set(), waiting: new Map() };
-      this.sessions.set(id, s);
     }
+    this.sessions.set(id, s);
     return s;
   }
 
-  private start(s: Session, emit: Emit): void {
+  private start(s: Session, id: string | undefined, emit: Emit): void {
     if (s.run?.idle) this.end(s, emit); // it was over: a run is not busy again after an idle
-    if (s.run) return;
-    s.run = { startedAt: this.now(), published: false, calls: new Map() };
-    if (s.waiting.size > 0) this.publish(s, emit);
-    for (const [id, text] of s.waiting) this.deliver(id, text, emit);
+    s.run ??= { id, startedAt: this.now(), published: false, prompts: new Set(), calls: new Map(), handedOver: this.handedOver };
+  }
+
+  /** Passes a run on as a turn, with the prompts that wait for one. */
+  private publish(s: Session, emit: Emit): void {
+    const { run } = s;
+    if (!run || run.published) return;
+    run.published = true;
+    emit("session.execution.started", run.startedAt, {}, run.id);
+    for (const [id, text] of s.waiting) this.deliver(run, id, text, emit);
     s.waiting.clear();
   }
 
-  /** Passes a run's start on once it has a prompt or a model call. A command the user runs in shell mode has neither. */
-  private publish(s: Session, emit: Emit): void {
-    if (!s.run || s.run.published) return;
-    s.run.published = true;
-    emit("session.execution.started", s.run.startedAt);
-  }
-
-  private deliver(inboxID: string, text: string, emit: Emit): void {
+  private deliver(run: Run, inboxID: string, text: string, emit: Emit): void {
+    // After a context overflow, OpenCode compacts the session and repeats the prompt.
+    if (run.last?.info.summary && run.prompts.has(text)) return;
+    run.prompts.add(text);
     emit("session.inbox.enqueued", this.now(), { inboxID, item: { payload: { text } } });
     emit("session.inbox.delivered", this.now(), { inboxID });
   }
@@ -175,18 +193,29 @@ export class V1Translator {
     const { run } = s;
     if (!run) return;
     const call = run.last;
-    const completing = call && !call.ended && run.error && (call.opened || call.tools.size === 0);
-    if (completing && !run.idle) run.idle = true;
-    else this.end(s, emit);
+    const completing = call && !call.ended && run.error && (call.opened || !this.isCommand(call));
+    if (completing && !run.idle) {
+      // A prompt that comes from now on is for the next turn.
+      if (s.waiting.size > 0) this.publish(s, emit);
+      run.idle = true;
+    } else this.end(s, emit);
+  }
+
+  /** A command's subagent or a user's command in shell mode, which no model call asked for. */
+  private isCommand(call: Call): boolean {
+    return !call.opened && (call.shell === true || call.tools.size > 0);
   }
 
   private end(s: Session, emit: Emit, reason: "user" | "shutdown" = "user"): void {
     const run = s.run!;
     const { last } = run;
     const at = this.now();
-    let error = last?.info.error ?? run.error;
-    // Not completed, and no error says why.
-    if (!error && reason === "user" && last?.opened && !last.ended) error = { name: "UnknownError" };
+    if (s.waiting.size > 0 && !last?.shell && !run.idle) this.publish(s, emit);
+    let error = last?.info.error;
+    // At closing, an error is the call's own only if OpenCode reported the session idle after it.
+    if (reason === "user" || run.idle || !last) error ??= run.error;
+    // The run broke off, and no error says why.
+    if (!error && reason === "user" && last && !last.ended) error = { name: "UnknownError" };
     const stopped = asData(error).name === ABORTED || (!error && (reason === "shutdown" || !last?.opened));
     if (last && !last.ended && error && !stopped) this.complete(s, last, at, error, emit);
     s.run = undefined;
@@ -196,9 +225,11 @@ export class V1Translator {
     else emit("session.execution.succeeded", at);
   }
 
-  private user(s: Session, messageID: string | undefined): void {
-    if (!messageID) return;
-    s.users.add(messageID);
+  private user(s: Session, info: Data): void {
+    const id = str(info.id);
+    // A fork starts with copies of the messages before it, which keep their times.
+    if (!id || (num(asData(info.time).created) ?? Infinity) < s.createdAt) return;
+    s.users.add(id);
     if (s.users.size > MAX_USERS) s.users.delete(s.users.values().next().value as string);
   }
 
@@ -207,28 +238,25 @@ export class V1Translator {
     const id = str(part.id);
     const text = part.type === "subtask" ? str(part.prompt) : part.type === "text" && !part.synthetic && !part.ignored ? str(part.text) : undefined;
     if (!id || text === undefined) return;
-    if (!s.run) {
-      s.waiting.set(id, text);
-      if (s.waiting.size > MAX_USERS) s.waiting.delete(s.waiting.keys().next().value as string);
-      return;
-    }
-    this.publish(s, emit);
-    this.deliver(id, text, emit);
+    if (s.run?.published && !s.run.idle) return this.deliver(s.run, id, text, emit);
+    s.waiting.set(id, text);
+    if (s.waiting.size > MAX_USERS) s.waiting.delete(s.waiting.keys().next().value as string);
   }
 
   private assistant(s: Session, info: Data, emit: Emit): void {
     const id = str(info.id);
     if (!id) return;
     const run = s.run!;
+    const completed = num(asData(info.time).completed);
     let call = run.calls.get(id);
     if (!call) {
+      if (completed !== undefined) return; // it belongs to the run before this one, which the user stopped
       call = { id, info, opened: false, texts: new Map(), tools: new Map() };
       run.calls.set(id, call);
       run.last = call;
       run.error = undefined;
     }
     call.info = info;
-    const completed = num(asData(info.time).completed);
     if (completed === undefined) return;
     // OpenCode compacts the session and goes on after a context overflow, and leaves the error out of the message.
     const overflow = asData(run.error).name === "ContextOverflowError" ? run.error : undefined;
@@ -243,7 +271,7 @@ export class V1Translator {
     if (!call.ended) s.run!.error = undefined;
     call.ended = ended;
     // Without a step it was no model call, unless the call failed at once.
-    if (!call.opened && (!error || call.tools.size > 0)) return;
+    if (!call.opened && (!error || this.isCommand(call))) return;
     this.open(s, call, emit);
     const t = asData(info.tokens);
     const cache = asData(t.cache);
@@ -271,7 +299,7 @@ export class V1Translator {
     if (!call || !id) return;
     if (part.type === "step-start") this.open(s, call, emit);
     if (part.type === "text") this.text(call, id, part, emit);
-    if (part.type === "tool") this.tool(call, part, emit);
+    if (part.type === "tool") this.tool(s, call, part, emit);
   }
 
   private text(call: Call, id: string, part: Data, emit: Emit): void {
@@ -281,10 +309,15 @@ export class V1Translator {
     emit("session.text.ended", end, { assistantMessageID: call.id, ordinal: call.texts.get(id), text: str(part.text) });
   }
 
-  private tool(call: Call, part: Data, emit: Emit): void {
+  private tool(s: Session, call: Call, part: Data, emit: Emit): void {
     const id = str(part.callID);
     const state = asData(part.state);
     if (!id || state.status === "pending" || call.tools.get(id) === "ended") return;
+    if (!call.opened && part.tool !== "task") {
+      call.shell = true;
+      return;
+    }
+    this.publish(s, emit);
     const key = { assistantMessageID: call.id, id };
     const time = asData(state.time);
     const executed = asData(part.metadata).providerExecuted === true;
@@ -307,7 +340,10 @@ export class V1Translator {
   }
 }
 
-type Emit = (type: string, created: number, data?: Data) => void;
+type Emit = (type: string, created: number, data?: Data, id?: string) => void;
+
+/** The latest instance of each directory. OpenCode 1 can set one up while the one before it is still closing. */
+const latest = new Map<string, V1Translator>();
 
 /** What a plugin writes to stderr can end up in the middle of OpenCode 1's terminal UI, so its own log takes the lines. */
 export const v1Logger = ({ client }: V1Input): Logger =>
@@ -315,7 +351,10 @@ export const v1Logger = ({ client }: V1Input): Logger =>
 
 /** Connects one OpenCode 1 plugin instance, which sees one directory, to the capture. */
 export function connectV1(input: V1Input, options: Record<string, unknown> | undefined, capture: Capture): V1Hooks {
-  const translator = new V1Translator(input.directory);
+  const { directory } = input;
+  const translator = new V1Translator(directory);
+  latest.get(directory)?.handOver();
+  latest.set(directory, translator);
   const app = { version: "1" };
   void readVersion(input).then((version) => (app.version = version ?? app.version));
   // OpenCode 1 calls a hook for each event instead of handing out a stream. The capture gets them
@@ -330,8 +369,9 @@ export function connectV1(input: V1Input, options: Record<string, unknown> | und
   };
   const cleanup = capture.register({
     app,
-    location: { directory: input.directory },
+    location: { directory },
     options: options ?? {},
+    endsTurns: true,
     event: {
       async *subscribe({ signal }) {
         subscription = signal;
@@ -344,6 +384,7 @@ export function connectV1(input: V1Input, options: Record<string, unknown> | und
       pass(() => translator.handle(event));
     },
     async dispose() {
+      if (latest.get(directory) === translator) latest.delete(directory);
       pass(() => translator.close());
       await cleanup();
     },

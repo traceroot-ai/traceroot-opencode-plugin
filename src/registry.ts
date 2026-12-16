@@ -123,17 +123,23 @@ export class Capture {
     const started = performance.now();
     this.endStartup();
     this.live -= 1;
+    const { endsTurns } = instance.context;
+    if (endsTurns) this.release(instance);
     if (this.live === 0) {
       this.forgetUnheardTurns();
       for (const turn of this.turns.openTurnsEndedAt(this.now())) this.export(turn);
-      await this.sender.flush(CLEANUP_MS - (performance.now() - started));
     }
+    if (this.live === 0 || endsTurns) await this.sender.flush(CLEANUP_MS - (performance.now() - started));
+    if (!endsTurns) this.release(instance);
+    this.updateDebug();
+  }
+
+  private release(instance: Instance): void {
     const place = this.places.get(instance.key)!;
     place.instances.delete(instance);
     if (place.subscriber === instance) this.unsubscribe(place);
     if (place.instances.size === 0) this.places.delete(instance.key);
     else this.refresh(instance.key); // another live instance here takes over the subscription
-    this.updateDebug();
   }
 
   /** Debug lines are written while any directory asks for them. */
