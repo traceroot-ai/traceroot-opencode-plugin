@@ -1,8 +1,8 @@
-# traceroot plugin for OpenCode
+# traceroot-opencode-plugin
 
-Sends your OpenCode sessions to [traceroot](https://traceroot.ai) as traces, so you can inspect each turn, its model calls and its tool calls in traceroot's trace and session views.
+Observability plugin for [OpenCode](https://opencode.ai) that sends per-turn traces to [traceroot](https://traceroot.ai).
 
-Each OpenCode turn (one execution) becomes one trace:
+Each OpenCode turn becomes a trace in traceroot showing the model calls, tool calls, token usage and outcome, all grouped by session:
 
 ```
 OpenCode Turn          AGENT  prompt, final answer, outcome
@@ -11,58 +11,73 @@ OpenCode Turn          AGENT  prompt, final answer, outcome
 └── claude-haiku-4-5   LLM
 ```
 
-Traces from the same OpenCode session are grouped under one traceroot session.
+---
 
-## Supported versions
+## Installation
 
-| | Status |
-|---|---|
-| OpenCode 2.5.0 (plugin API v2), CLI and background service, on Linux x64 | supported |
-| The same on macOS arm64 | tested with a stand-in model, not yet with a live provider |
-| Other OpenCode versions, v1 plugins, the desktop app, Windows | not tested |
+> **Not on npm yet.** This command works once the first version is published.
 
-## Install
+Install `@traceroot-ai/opencode-plugin` with OpenCode's plugin command:
 
-> **Not on npm yet.** The command in step 1 works once the first version is published.
-
-1. Install the plugin with OpenCode's plugin command:
-
-   ```sh
-   opencode plugin add @traceroot-ai/opencode-plugin
-   ```
-
-2. Set your traceroot API key and turn tracing on in the environment OpenCode runs in:
-
-   ```sh
-   export TRACEROOT_API_KEY=<your project API key>
-   export TRACE_TO_TRACEROOT=true
-   # Self-hosted traceroot only:
-   export TRACEROOT_HOST_URL=https://traceroot.example.com
-   ```
-
-3. OpenCode runs plugins inside a background service that keeps running between commands. It reads the environment when it starts, so restart it after changing these variables:
-
-   ```sh
-   opencode service restart
-   ```
+```bash
+opencode plugin add @traceroot-ai/opencode-plugin
+```
 
 If your organization manages OpenCode with a `plugin.use` policy, the policy must allow `@traceroot-ai/opencode-plugin`.
 
-## Settings
+### Supported versions
 
-The API key and host are read **only from the environment**. Plugin options in an `opencode.json` cannot set them, so a repository you open cannot send your key elsewhere. If they appear in options, they are ignored with a warning.
+OpenCode 2.5.0 (plugin API v2) on Linux x64, in the CLI and the background service. Also tested on macOS arm64 with a stand-in model, not yet with a live provider. Other OpenCode versions, v1 plugins, the desktop app and Windows are not tested.
 
-| Setting | Environment variable | Plugin option | Default |
+### Uninstall
+
+Remove the plugin with the same name you installed it with:
+
+```bash
+opencode plugin remove @traceroot-ai/opencode-plugin
+# or, if you installed a tag or version:
+opencode plugin remove @traceroot-ai/opencode-plugin@next
+```
+
+---
+
+## Configuration
+
+Tracing is opt-in. Set the following environment variables (or add them to your shell profile):
+
+| Variable | Required | Description |
+|---|---|---|
+| `TRACE_TO_TRACEROOT` | Yes | Set to `true` to turn tracing on. |
+| `TRACEROOT_API_KEY` | Yes | Your traceroot API key. Find it at [app.traceroot.ai](https://app.traceroot.ai) → Settings → API Keys. |
+| `TRACEROOT_HOST_URL` | No | traceroot base URL. Defaults to the hosted service. Set this only when self-hosting. |
+
+Example (add to `~/.zshrc` or `~/.bashrc`):
+
+```bash
+export TRACE_TO_TRACEROOT=true
+export TRACEROOT_API_KEY="tr-..."
+# Optional: only needed for self-hosted deployments
+# export TRACEROOT_HOST_URL="https://your-traceroot.example.com"
+```
+
+OpenCode runs plugins inside a background service that keeps running between commands. It reads the environment when it starts, so restart it after changing these variables:
+
+```bash
+opencode service restart
+```
+
+<details>
+<summary>Optional settings</summary>
+
+| Plugin option | Environment variable | Default | Notes |
 |---|---|---|---|
-| Tracing on | `TRACE_TO_TRACEROOT` | `enabled` | off |
-| API key | `TRACEROOT_OPENCODE_API_KEY`, then `TRACEROOT_API_KEY` | (not allowed) | none |
-| Host | `TRACEROOT_OPENCODE_HOST_URL`, then `TRACEROOT_HOST_URL` | (not allowed) | `https://app.traceroot.ai` |
-| Capture prompts, outputs, tool input and output, error messages | `TRACEROOT_OPENCODE_CAPTURE_CONTENT`, `TRACEROOT_CAPTURE_CONTENT` | `captureContent` | on |
-| Maximum characters per captured field | `TRACEROOT_OPENCODE_MAX_CHARS` | `maxChars` | 20000 |
-| Environment label | `TRACEROOT_ENVIRONMENT` | `environment` | none |
-| Debug logging | `TRACEROOT_OPENCODE_DEBUG` | `debug` | off |
-
-`TRACEROOT_ENABLED`, `TRACEROOT_OTLP_ENDPOINT` and `TRACEROOT_CAPTURE_TOOL_IO`, which some other traceroot integrations read, are not used here. To leave out tool input and output, turn content off.
+| `enabled` | `TRACE_TO_TRACEROOT` | off | Turn tracing on (an API key must also be set). |
+| (not allowed) | `TRACEROOT_OPENCODE_API_KEY`, then `TRACEROOT_API_KEY` | none | API key. |
+| (not allowed) | `TRACEROOT_OPENCODE_HOST_URL`, then `TRACEROOT_HOST_URL` | `https://app.traceroot.ai` | traceroot base URL. |
+| `captureContent` | `TRACEROOT_OPENCODE_CAPTURE_CONTENT`, `TRACEROOT_CAPTURE_CONTENT` | on | Capture prompts, outputs, tool input and output, and error messages. See [Privacy](#privacy). |
+| `maxChars` | `TRACEROOT_OPENCODE_MAX_CHARS` | `20000` | Maximum characters per captured field. |
+| `environment` | `TRACEROOT_ENVIRONMENT` | none | Environment label on each trace. |
+| `debug` | `TRACEROOT_OPENCODE_DEBUG` | off | Debug logging. |
 
 Plugin options go in the plugin's entry in `opencode.json`:
 
@@ -74,14 +89,48 @@ Plugin options go in the plugin's entry in `opencode.json`:
 }
 ```
 
+`TRACEROOT_ENABLED`, `TRACEROOT_OTLP_ENDPOINT` and `TRACEROOT_CAPTURE_TOOL_IO`, which some other traceroot integrations read, are not used here. To leave out tool input and output, turn content off.
+
+</details>
+
+### How settings apply
+
+- **The API key and host come only from the environment.** Plugin options in an `opencode.json` cannot set them, so a repository you open cannot send your key elsewhere. If `apiKey` or `hostUrl` appears in the options, it is ignored with a warning.
 - **Each directory has its own settings.** The strictest value wins: a `false` in the environment or in the options turns tracing or content off, and the smallest character limit applies. For these two switches, any value other than `true`, `1`, `yes` or `on` counts as `false`.
 - **A project can replace your global options.** If a project's `opencode.json` lists the plugin, your global entry for it does not apply there. To keep tracing or content off everywhere, use the environment: a repository cannot override it.
 - **Changed options apply from the next turn.** A running turn keeps its settings, and messages you send or queue meanwhile are part of it. To apply a change at once, interrupt the turn first. A restart during a turn is different: the part that OpenCode resumes afterwards has the new settings, so it is sent if you turned tracing or content on.
 - **A session that moves to another directory** gets the stricter settings of the two for that turn. The complete turn is sent only if the plugin runs in both, in the same version, with tracing on.
 
-## What is captured
+### Turn tracing off
 
-| | Content capture on | Content capture off |
+- **Everywhere:** set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn it back on.
+- **Without a restart:** set `"enabled": false` in the plugin's options. It applies from the next turn.
+- **For good:** [uninstall](#uninstall) the plugin.
+
+---
+
+## Tokens, cost and errors
+
+Token usage is taken from each model call once. OpenCode reports it once the call and its tools are done. For a call cut off before that, because the model was still answering or because OpenCode closed while a command ran, traceroot estimates it from the captured text, usually far too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
+
+A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish.
+
+Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images and attachments, shell-mode commands, the git repository and commit, and a user id.
+
+## Sending and retries
+
+- A turn is sent in the background when it ends. Tracing never changes the result of a turn.
+- Network errors, timeouts, HTTP 408, 429 and 5xx are retried, normally up to 3 attempts. Nothing is written to disk.
+- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The plugin's log lines say so, at most once a minute per reason, but OpenCode's background service does not show them (see [Troubleshooting](#troubleshooting)).
+- When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
+- If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
+- OpenCode's background service resumes a turn that its exit interrupted when it starts again. The resumed part is usually a trace of its own in the same session. The earlier prompt is not repeated in it, and its metadata says `resumed_after_restart`, unless OpenCode resumed turns in several projects at once.
+
+## Privacy
+
+Only what appears in your traces is sent to your traceroot host. If your tools handle secrets, their input and output are part of the trace, unless you turn content off with `TRACEROOT_CAPTURE_CONTENT=false` or `"captureContent": false`:
+
+| | Content on | Content off |
 |---|---|---|
 | Session id, turn and step structure, timestamps | yes | yes |
 | Model id, provider (in the model call's metadata), token usage per model call | yes | yes |
@@ -91,37 +140,6 @@ Plugin options go in the plugin's entry in `opencode.json`:
 | Prompts, model text, tool input and output | yes, cut to the character limit | no |
 | Error messages (they can quote files or prompts) | yes, cut to the character limit | no |
 
-Token usage is taken from each model call once. OpenCode reports it once the call and its tools are done. For a call cut off before that, because the model was still answering or because OpenCode closed while a command ran, traceroot estimates it from the captured text, usually far too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
-
-A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish.
-
-Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images and attachments, shell-mode commands, the git repository and commit, and a user id.
-
-## Delivery
-
-- A turn is sent in the background when it ends. Tracing never changes the result of a turn.
-- Network errors, timeouts, HTTP 408, 429 and 5xx are retried, normally up to 3 attempts. Nothing is written to disk.
-- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The plugin's log lines say so, at most once a minute per reason, but OpenCode's background service does not show them (see [Troubleshooting](#troubleshooting)).
-- When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
-- If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
-- OpenCode's background service resumes a turn that its exit interrupted when it starts again. The resumed part is usually a trace of its own in the same session. The earlier prompt is not repeated in it, and its metadata says `resumed_after_restart`, unless OpenCode resumed turns in several projects at once.
-
-## Turn tracing off
-
-- **Everywhere:** set `TRACE_TO_TRACEROOT=false` and run `opencode service restart`. A repository cannot turn it back on.
-- **Without a restart:** set `"enabled": false` in the plugin's options. It applies from the next turn (see [Settings](#settings)).
-- **For good:** uninstall the plugin.
-
-## Uninstall
-
-Remove the plugin with the same name you installed it with:
-
-```sh
-opencode plugin remove @traceroot-ai/opencode-plugin
-# or, if you installed a tag or version:
-opencode plugin remove @traceroot-ai/opencode-plugin@next
-```
-
 ## Troubleshooting
 
 - **Nothing shows up in traceroot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment the OpenCode service started with, then run `opencode service restart`. If they are, look at the plugin's log lines: a wrong key, for example, drops every turn.
@@ -129,15 +147,6 @@ opencode plugin remove @traceroot-ai/opencode-plugin@next
 - **Is the plugin installed?** `opencode plugin list --builtin` lists it as `traceroot`. Right after a restart the list can be empty; run the command again after a few seconds.
 - **A warning says traceroot answered with a redirect.** The plugin does not follow redirects. Set the host (`TRACEROOT_OPENCODE_HOST_URL` or `TRACEROOT_HOST_URL`) to your traceroot API address, for example its `https://` form.
 
-## Development
-
-```sh
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
-```
-
 ## License
 
-Apache-2.0
+Apache License 2.0. See [LICENSE](LICENSE).
