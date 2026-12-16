@@ -1,5 +1,7 @@
 # traceroot-opencode-plugin
 
+[![npm version](https://img.shields.io/npm/v/%40traceroot-ai%2Fopencode-plugin)](https://www.npmjs.com/package/@traceroot-ai/opencode-plugin)
+
 Observability plugin for [OpenCode](https://opencode.ai) that sends per-turn traces to [traceroot](https://traceroot.ai).
 
 Each OpenCode turn becomes a trace in traceroot showing the model calls, tool calls, token usage and outcome, all grouped by session:
@@ -15,7 +17,7 @@ OpenCode Turn          AGENT  prompt, final answer, outcome
 
 ## Installation
 
-Install `@traceroot-ai/opencode-plugin` with OpenCode's plugin command:
+Install [@traceroot-ai/opencode-plugin](https://www.npmjs.com/package/@traceroot-ai/opencode-plugin) from npm with OpenCode's plugin command:
 
 ```bash
 opencode plugin add @traceroot-ai/opencode-plugin
@@ -33,7 +35,7 @@ If your organization manages OpenCode with a `plugin.use` policy, the policy mus
 
 ### Supported versions
 
-OpenCode 2.5.0 (plugin API v2) on Linux x64, in the CLI and the background service. Also tested on macOS arm64 with a stand-in model, not yet with a live provider. Other OpenCode versions, v1 plugins, the desktop app and Windows are not tested.
+OpenCode 2.5.0 (plugin API v2) on Linux x64, in the CLI and the background service. Also tested on macOS arm64 with a stand-in model, not yet with a live provider. Other OpenCode 2 versions, the desktop app and Windows are not tested. OpenCode 1 is not supported yet: it does not load the plugin, and otherwise works as before.
 
 ### Uninstall
 
