@@ -49,7 +49,8 @@ const error = (span: ReadableSpan) => span.status.message;
 class V1Events {
   private n = 0;
   constructor(readonly sessionID = "ses_1") {}
-  private ev = (type: string, properties: Record<string, unknown>) => ({ type, properties: { sessionID: this.sessionID, ...properties } });
+  private ev = (type: string, properties: Record<string, unknown>) =>
+    ({ id: `evt_${this.sessionID}_${++this.n}`, type, properties: { sessionID: this.sessionID, ...properties } });
   part = (messageID: string, part: Record<string, unknown>) =>
     this.ev("message.part.updated", { part: { id: `prt_${++this.n}`, sessionID: this.sessionID, messageID, ...part } });
   busy = () => this.ev("session.status", { status: { type: "busy" } });
@@ -189,12 +190,12 @@ describe("OpenCode 1", () => {
     const { turns, open } = host();
     const e = new V1Events();
     const task = (state: Record<string, unknown>) => e.part("a1", { type: "tool", tool: "task", callID: "c", state: { input: { prompt: "review" }, time: { start: 1, end: 2 }, ...state } });
-    const subtask = [e.prompt("u1", "ignored")[0]!, e.part("u1", { type: "subtask", prompt: "review", agent: "general" }), e.busy(), e.call("a1"), task({ status: "running" })];
+    const subtask = () => [e.prompt("u1", "ignored")[0]!, e.part("u1", { type: "subtask", prompt: "review", agent: "general" }), e.busy(), e.call("a1"), task({ status: "running" })];
     await open().play([
-      ...subtask, e.done("a1", { finish: "tool-calls" }), task({ status: "completed", output: "fine" }), e.busy(), ...e.step("a2"), e.done("a2"), ...e.idle(),
+      ...subtask(), e.done("a1", { finish: "tool-calls" }), task({ status: "completed", output: "fine" }), e.busy(), ...e.step("a2"), e.done("a2"), ...e.idle(),
       // Stopped by the user while the subagent runs, then one whose agent does not exist: neither has a message error.
-      ...subtask, e.done("a1", { finish: "tool-calls" }), task({ status: "error", error: "Cancelled" }), ...e.idle(),
-      ...subtask, e.error("UnknownError", "Agent not found"), ...e.idle(),
+      ...subtask(), e.done("a1", { finish: "tool-calls" }), task({ status: "error", error: "Cancelled" }), ...e.idle(),
+      ...subtask(), e.error("UnknownError", "Agent not found"), ...e.idle(),
     ]);
     expect(turns.map((t) => [meta(t[0]!).terminal, ...kinds(t)])).toEqual([
       ["succeeded", "AGENT OpenCode Turn", "LLM m", "TOOL task"],
@@ -293,6 +294,35 @@ describe("OpenCode 1", () => {
     expect(turns.slice(1).map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal, ...kinds(t)])).toEqual([["goes on", "succeeded", "AGENT OpenCode Turn", "LLM m"]]);
   });
 
+  it("captures a directory's turns whichever of its two instances OpenCode gives the events to", async () => {
+    // `opencode acp` and the terminal UI with `--port` set up two, of which one never gets any.
+    for (const active of [0, 1]) {
+      const { turns, open } = host();
+      const instances = [open(), open()];
+      const e = new V1Events();
+      await instances[active]!.play([...e.prompt("u1", "one"), e.busy(), ...e.step("a1"), e.done("a1"), ...e.idle(), ...e.prompt("u2", "cut off"), e.busy(), ...e.step("a2")]);
+      for (const i of instances) await i.dispose();
+      expect(turns.map((t) => [attr(t[0]!, "input"), meta(t[0]!).terminal])).toEqual([["one", "succeeded"], ["cut off", "interrupted"]]);
+    }
+  });
+
+  it("marks a turn interrupted when the user stops it while OpenCode waits to retry", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    const retry = { ...e.busy(), properties: { sessionID: e.sessionID, status: { type: "retry", attempt: 1, message: "overloaded", next: 1 } } };
+    const none = { finish: undefined, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } };
+    await open().play([...e.prompt("u1", "one"), e.busy(), e.call("a1"), retry, e.done("a1", none), ...e.idle()]);
+    expect(turns[0]!.map((s) => s.status.code)).toEqual([2, 2]);
+    expect(meta(turns[0]![0]!)).toMatchObject({ terminal: "interrupted", interrupted_reason: "user" });
+  });
+
+  it("sends nothing for a compaction that the user stops before its model call", async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    await open().play([e.prompt("u1", "")[0]!, e.part("u1", { type: "compaction" }), e.busy(), e.call("a1", { summary: true }), ...e.idle()]);
+    expect(turns).toEqual([]);
+  });
+
   it("does not blame an unrelated error when the directory closes during a call", async () => {
     const { turns, open } = host();
     const e = new V1Events();
@@ -307,7 +337,7 @@ describe("OpenCode 1", () => {
       const { turns, open } = host();
       const e = new V1Events();
       const before = new V1Events("ses_before");
-      const events = [...e.prompt("u1", "one"), { ...e.busy(), id: "evt_busy" }, ...e.step("a1"), e.done("a1"), ...e.idle()];
+      const events = [...e.prompt("u1", "one"), e.busy(), ...e.step("a1"), e.done("a1"), ...e.idle()];
       await open().play(skip ? events : [...before.prompt("u", "x"), before.busy(), ...events]);
       return turns[0]![0]!.spanContext().traceId;
     }));

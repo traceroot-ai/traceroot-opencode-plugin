@@ -48,8 +48,6 @@ type Run = {
   error?: unknown;
   /** Reported idle once, with the failed call still to be completed. */
   idle?: boolean;
-  /** Started after another instance took the directory over: that one ends it. */
-  handedOver?: boolean;
 };
 
 type Session = {
@@ -77,7 +75,8 @@ export class V1Translator {
   private readonly sessions = new Map<string, Session>();
   private n = 0;
   private closed = false;
-  private handedOver = false;
+  /** The id of the event being translated. */
+  private source?: string;
 
   constructor(private readonly directory: string, private readonly now: () => number = Date.now) {}
 
@@ -88,6 +87,7 @@ export class V1Translator {
     const id = str(p.sessionID) ?? str(info.sessionID) ?? str(part.sessionID);
     if (!id || this.closed) return [];
     const out: HostEvent[] = [];
+    this.source = event.id;
     const s = this.session(id);
     const emit = this.emitter(id, out);
     switch (event.type) {
@@ -127,23 +127,27 @@ export class V1Translator {
     return out;
   }
 
-  /** Another instance runs in the directory from now on, and sees the turns that start from now on too. */
-  handOver(): void {
-    this.handedOver = true;
-  }
-
-  /** Ends the running turns, which OpenCode stops when it closes the directory, except those handed over. */
-  close(): HostEvent[] {
+  /** Ends the running turns, which OpenCode stops when it closes the directory. It goes on with those that one of `others` sees too. */
+  close(others: ReadonlySet<V1Translator>): HostEvent[] {
     const out: HostEvent[] = [];
-    for (const [id, s] of this.sessions) if (s.run && !s.run.handedOver) this.end(s, this.emitter(id, out), "shutdown");
+    this.source = undefined;
+    for (const [id, s] of this.sessions) {
+      if (s.run && ![...others].some((other) => other.runs(id, s.run!.id))) this.end(s, this.emitter(id, out), "shutdown");
+    }
     this.closed = true;
     return out;
   }
 
+  private runs(sessionID: string, id: string | undefined): boolean {
+    return id !== undefined && this.sessions.get(sessionID)?.run?.id === id;
+  }
+
+  /** The ids come from OpenCode's, so that every instance gives an event the same one and the capture handles it once. */
   private emitter(sessionID: string, out: HostEvent[]): Emit {
     return (type, created, data = {}, id) => {
       this.n += 1;
-      out.push({ id: `v1:${id ?? `${sessionID}:${this.n}:${created}`}`, created, type, location: { directory: this.directory }, data: { sessionID, ...data } });
+      id ??= this.source ? `${this.source}:${type}:${out.length}` : `${sessionID}:${this.n}:${created}`;
+      out.push({ id: `v1:${id}`, created, type, location: { directory: this.directory }, data: { sessionID, ...data } });
     };
   }
 
@@ -164,7 +168,7 @@ export class V1Translator {
 
   private start(s: Session, id: string | undefined, emit: Emit): void {
     if (s.run?.idle) this.end(s, emit); // it was over: a run is not busy again after an idle
-    s.run ??= { id, startedAt: this.now(), published: false, prompts: new Set(), calls: new Map(), handedOver: this.handedOver };
+    s.run ??= { id, startedAt: this.now(), published: false, prompts: new Set(), calls: new Map() };
   }
 
   /** Passes a run on as a turn, with the prompts that wait for one. */
@@ -214,8 +218,8 @@ export class V1Translator {
     let error = last?.info.error;
     // At closing, an error is the call's own only if OpenCode reported the session idle after it.
     if (reason === "user" || run.idle || !last) error ??= run.error;
-    // The run broke off, and no error says why.
-    if (!error && reason === "user" && last && !last.ended) error = { name: "UnknownError" };
+    // The run broke off, and no error says why. A compaction is stopped like this too, while OpenCode prepares it.
+    if (!error && reason === "user" && last && !last.ended && !last.info.summary) error = { name: "UnknownError" };
     const stopped = asData(error).name === ABORTED || (!error && (reason === "shutdown" || !last?.opened));
     if (last && !last.ended && error && !stopped) this.complete(s, last, at, error, emit);
     s.run = undefined;
@@ -260,7 +264,9 @@ export class V1Translator {
     if (completed === undefined) return;
     // OpenCode compacts the session and goes on after a context overflow, and leaves the error out of the message.
     const overflow = asData(run.error).name === "ContextOverflowError" ? run.error : undefined;
-    this.complete(s, call, completed, info.error ?? overflow, emit);
+    // A call that the user stops while OpenCode waits to retry it has neither an error nor a finish reason.
+    if (call.opened && !info.finish && !overflow) call.info = { ...info, error: info.error ?? { name: ABORTED, data: { message: "Aborted" } } };
+    this.complete(s, call, completed, call.info.error ?? overflow, emit);
   }
 
   private complete(s: Session, call: Call, at: number, cause: unknown, emit: Emit): void {
@@ -342,8 +348,12 @@ export class V1Translator {
 
 type Emit = (type: string, created: number, data?: Data, id?: string) => void;
 
-/** The latest instance of each directory. OpenCode 1 can set one up while the one before it is still closing. */
-const latest = new Map<string, V1Translator>();
+/**
+ * The instances of each directory. OpenCode 1 can set one up while another is closing, and in some modes
+ * (`opencode acp`, the terminal UI with `--port`) it keeps two, of which only one gets events.
+ */
+type Place = { instances: Set<V1Translator>; subscription?: AbortSignal };
+const places = new Map<string, Place>();
 
 /** What a plugin writes to stderr can end up in the middle of OpenCode 1's terminal UI, so its own log takes the lines. */
 export const v1Logger = ({ client }: V1Input): Logger =>
@@ -353,16 +363,16 @@ export const v1Logger = ({ client }: V1Input): Logger =>
 export function connectV1(input: V1Input, options: Record<string, unknown> | undefined, capture: Capture): V1Hooks {
   const { directory } = input;
   const translator = new V1Translator(directory);
-  latest.get(directory)?.handOver();
-  latest.set(directory, translator);
+  const place: Place = places.get(directory) ?? { instances: new Set() };
+  places.set(directory, place);
+  place.instances.add(translator);
   const app = { version: "1" };
   void readVersion(input).then((version) => (app.version = version ?? app.version));
-  // OpenCode 1 calls a hook for each event instead of handing out a stream. The capture gets them
-  // while it is subscribed, which for this instance lasts until the signal aborts.
-  let subscription: AbortSignal | undefined;
+  // OpenCode 1 calls a hook for each event instead of handing out a stream. Every instance passes its
+  // events on while the capture is subscribed to the directory, which lasts until the signal aborts.
   const pass = (translate: () => HostEvent[]): void => {
     try {
-      for (const event of translate()) if (subscription && !subscription.aborted) capture.handle(event);
+      for (const event of translate()) if (place.subscription && !place.subscription.aborted) capture.handle(event);
     } catch (error) {
       capture.log.warn("handle", `could not handle an OpenCode event (${error instanceof Error ? error.name : "unknown"})`);
     }
@@ -374,7 +384,7 @@ export function connectV1(input: V1Input, options: Record<string, unknown> | und
     endsTurns: true,
     event: {
       async *subscribe({ signal }) {
-        subscription = signal;
+        place.subscription = signal;
         if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
       },
     },
@@ -384,8 +394,9 @@ export function connectV1(input: V1Input, options: Record<string, unknown> | und
       pass(() => translator.handle(event));
     },
     async dispose() {
-      if (latest.get(directory) === translator) latest.delete(directory);
-      pass(() => translator.close());
+      place.instances.delete(translator);
+      if (place.instances.size === 0) places.delete(directory);
+      pass(() => translator.close(place.instances));
       await cleanup();
     },
   };
