@@ -30,9 +30,10 @@ function envValue(env: Env, ...keys: string[]): string | undefined {
   return undefined;
 }
 
-/** true, false, or undefined when the value is not a recognizable flag. */
+/** true, false, or undefined when the value is not a recognizable flag. JSON options can use the numbers 1 and 0. */
 export function flag(value: unknown): boolean | undefined {
-  if (value === true || value === false) return value;
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0) return false;
   if (typeof value !== "string") return undefined;
   const v = value.trim().toLowerCase();
   if (["1", "true", "yes", "on"].includes(v)) return true;

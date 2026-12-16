@@ -71,7 +71,7 @@ describe("strictest", () => {
 
 describe("flag and routing options", () => {
   it("reads flags", () => {
-    expect([flag("TRUE"), flag("off"), flag("maybe"), flag(1)]).toEqual([true, false, undefined, undefined]);
+    expect(["TRUE", 1, "off", 0, "maybe", 2].map(flag)).toEqual([true, true, false, false, undefined, undefined]);
   });
   it("names routing options that are ignored", () => {
     expect(ignoredRoutingOptions({ apiKey: "x", hostUrl: "http://evil", enabled: true })).toEqual(["apiKey", "hostUrl"]);
