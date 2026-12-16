@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_HOST_URL, flag, ignoredRoutingOptions, readDestination, resolveSettings, strictest } from "../src/config.js";
+
+describe("readDestination", () => {
+  it("needs a key, prefers the OpenCode-specific names and trims the host", () => {
+    expect(readDestination({})).toBeUndefined();
+    expect(readDestination({ TRACEROOT_API_KEY: "k" })).toEqual({ apiKey: "k", hostUrl: DEFAULT_HOST_URL });
+    expect(readDestination({
+      TRACEROOT_API_KEY: "general", TRACEROOT_OPENCODE_API_KEY: "specific",
+      TRACEROOT_HOST_URL: "http://a", TRACEROOT_OPENCODE_HOST_URL: "http://b/",
+    })).toEqual({ apiKey: "specific", hostUrl: "http://b" });
+  });
+});
+
+describe("resolveSettings", () => {
+  it("is off unless something enables it and a key exists", () => {
+    expect(resolveSettings({}, [{}], true).enabled).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "true" }, [{}], false).enabled).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "true" }, [{}], true).enabled).toBe(true);
+    expect(resolveSettings({}, [{ enabled: true }], true).enabled).toBe(true);
+  });
+
+  it("lets any explicit false win", () => {
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "false" }, [{ enabled: true }], true).enabled).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "true" }, [{ enabled: false }], true).enabled).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "1" }, [{}, { enabled: "false" }], true).enabled).toBe(false);
+  });
+
+  it("captures content by default and lets any off win", () => {
+    expect(resolveSettings({}, [{}], true).captureContent).toBe(true);
+    expect(resolveSettings({ TRACEROOT_OPENCODE_CAPTURE_CONTENT: "false" }, [{ captureContent: true }], true).captureContent).toBe(false);
+    expect(resolveSettings({}, [{ captureContent: true }, { captureContent: false }], true).captureContent).toBe(false);
+    // The name TraceRoot's docs give for other integrations turns it off here too.
+    expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "false" }, [{ captureContent: true }], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "true", TRACEROOT_OPENCODE_CAPTURE_CONTENT: "false" }, [{}], true).captureContent).toBe(false);
+  });
+
+  it("takes a switch value it cannot read for off, and an empty one for not set", () => {
+    const on = { TRACE_TO_TRACEROOT: "true" };
+    for (const value of ["disabled", "flase", 0, null, {}]) {
+      expect(resolveSettings(on, [{ captureContent: value }], true).captureContent).toBe(false);
+      expect(resolveSettings(on, [{ enabled: value }], true).enabled).toBe(false);
+    }
+    expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "disabled" }, [{}], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACEROOT_OPENCODE_CAPTURE_CONTENT: "never" }, [{}], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "disabled" }, [{ enabled: true }], true).enabled).toBe(false);
+    const empty = resolveSettings({ ...on, TRACEROOT_CAPTURE_CONTENT: " " }, [{ captureContent: "", enabled: "" }], true);
+    expect(empty).toMatchObject({ enabled: true, captureContent: true });
+  });
+
+  it("takes the smallest valid character limit", () => {
+    expect(resolveSettings({}, [{}], true).maxChars).toBe(20_000);
+    expect(resolveSettings({ TRACEROOT_OPENCODE_MAX_CHARS: "500" }, [{ maxChars: 900 }], true).maxChars).toBe(500);
+    expect(resolveSettings({ TRACEROOT_OPENCODE_MAX_CHARS: "x" }, [{ maxChars: -3 }, { maxChars: 40 }], true).maxChars).toBe(40);
+  });
+
+  it("prefers the environment's environment label", () => {
+    expect(resolveSettings({}, [{ environment: "dev" }], true).environment).toBe("dev");
+    expect(resolveSettings({ TRACEROOT_ENVIRONMENT: "ci" }, [{ environment: "dev" }], true).environment).toBe("ci");
+  });
+});
+
+describe("strictest", () => {
+  it("keeps the stricter value of each setting", () => {
+    const base = { enabled: true, captureContent: true, maxChars: 500, environment: "dev", debug: false };
+    expect(strictest(base, { ...base, captureContent: false, maxChars: 900, environment: "prod", debug: true }))
+      .toEqual({ enabled: true, captureContent: false, maxChars: 500, environment: "dev", debug: true });
+    expect(strictest(base, { ...base, enabled: false }).enabled).toBe(false);
+  });
+});
+
+describe("flag and routing options", () => {
+  it("reads flags", () => {
+    expect(["TRUE", 1, "off", 0, "maybe", 2].map(flag)).toEqual([true, true, false, false, undefined, undefined]);
+  });
+  it("names routing options that are ignored", () => {
+    expect(ignoredRoutingOptions({ apiKey: "x", hostUrl: "http://evil", enabled: true })).toEqual(["apiKey", "hostUrl"]);
+  });
+});
