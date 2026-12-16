@@ -41,7 +41,7 @@ If your organization manages OpenCode with a `plugin.use` policy, the policy mus
 - **OpenCode 2:** tested with 2.5.0, and more briefly with 2.5.1.
 - **OpenCode 1.17 or later:** tested with 1.19.6, and more briefly with 1.17.11 and 1.18.34. Older versions can lose turns, because they exit without waiting for plugins.
 
-Both on Linux x64 and macOS arm64, in the terminal UI, `opencode run` and the background service or server. The desktop app and Windows are not tested.
+Both on Linux x64 and macOS arm64, in the terminal UI, `opencode run` and the background service or server, and OpenCode 1 also as `opencode acp`, the mode editors use. The desktop app and Windows are not tested.
 
 ### Uninstall
 
