@@ -15,8 +15,6 @@ OpenCode Turn          AGENT  prompt, final answer, outcome
 
 ## Installation
 
-> **Not on npm yet.** This command works once the first version is published.
-
 Install `@traceroot-ai/opencode-plugin` with OpenCode's plugin command:
 
 ```bash
