@@ -23,6 +23,14 @@ Install `@traceroot-ai/opencode-plugin` with OpenCode's plugin command:
 opencode plugin add @traceroot-ai/opencode-plugin
 ```
 
+Or add it to the `plugins` list in your `opencode.json` yourself:
+
+```json
+{
+  "plugins": ["@traceroot-ai/opencode-plugin"]
+}
+```
+
 If your organization manages OpenCode with a `plugin.use` policy, the policy must allow `@traceroot-ai/opencode-plugin`.
 
 ### Supported versions
