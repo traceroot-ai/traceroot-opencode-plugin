@@ -150,9 +150,9 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
 - A turn is sent in the background when it ends. Tracing never changes the result of a turn.
 - Network errors, timeouts, HTTP 408, 429 and 5xx are retried, normally up to 3 attempts. Nothing is written to disk.
 - A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The plugin's log lines say so, at most once a minute per reason, but OpenCode does not show them by default (see [Troubleshooting](#troubleshooting)).
-- When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
+- When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds (OpenCode 1: for each open project). During a reload in OpenCode 2, new prompts and tool calls in that directory wait with it. Afterwards, sending goes on in the background.
 - If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
-- OpenCode 1 does not let plugins finish when its server (`opencode serve` or `opencode web`) is ended by a signal, such as Ctrl-C or `kill`. A turn that is running or still being sent is lost then.
+- OpenCode 1 does not let plugins finish when a signal, such as Ctrl-C or `kill`, ends `opencode run`, `opencode serve` or `opencode web`. A turn that is running or still being sent is lost then. Quitting the terminal UI is fine.
 - OpenCode 2's background service resumes a turn that its exit interrupted when it starts again. The resumed part is usually a trace of its own in the same session. The earlier prompt is not repeated in it, and its metadata says `resumed_after_restart`, unless OpenCode resumed turns in several projects at once.
 
 ## Privacy
@@ -172,9 +172,12 @@ Only what appears in your traces is sent to your traceroot host. If your tools h
 ## Troubleshooting
 
 - **Nothing shows up in traceroot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment OpenCode started with, then restart OpenCode (OpenCode 2: `opencode service restart`). If they are, look at the plugin's log lines: a wrong key, for example, drops every turn.
-- **See the plugin's log lines in OpenCode 1.** They are in OpenCode's log, `~/.local/share/opencode/log/`. For a single turn, use `opencode run --print-logs "hello"`.
-- **See the plugin's log lines in OpenCode 2.** The background service does not show them. Run `opencode service stop && opencode serve --service --print-logs` and work in another terminal; stop it with Ctrl-C. If the command ends at once, an open OpenCode window has started the service again: close it first. For a single turn, use `opencode run --standalone --print-logs "hello"`. With `TRACEROOT_OPENCODE_DEBUG=true`, every delivered turn gets a line too. Lines start with `[traceroot]` and never contain your key or captured content.
-- **Is the plugin installed?** In OpenCode 2, `opencode plugin list --builtin` lists it as `traceroot`. Right after a restart the list can be empty; run the command again after a few seconds. OpenCode 1 writes `failed to load plugin` to its log when it cannot load it.
+- **See the plugin's log lines.** They start with `[traceroot]` and never contain your key or captured content. With `TRACEROOT_OPENCODE_DEBUG=true`, every delivered turn gets a line too.
+  - OpenCode 2: the background service does not show them. Run `opencode service stop && opencode serve --service --print-logs` and work in another terminal; stop it with Ctrl-C. If the command ends at once, an open OpenCode window has started the service again: close it first. For a single turn, use `opencode run --standalone --print-logs "hello"`.
+  - OpenCode 1: for a single turn, use `opencode run --print-logs "hello"`. The terminal UI writes them to OpenCode's log in `~/.local/share/opencode/log/`.
+- **Is the plugin installed?**
+  - OpenCode 2: `opencode plugin list --builtin` lists it as `traceroot`. Right after a restart the list can be empty; run the command again after a few seconds.
+  - OpenCode 1: run `TRACEROOT_OPENCODE_DEBUG=true opencode run --print-logs "hello"` and look for a line with `plugin set up for`. OpenCode does not always log why a plugin could not be installed.
 - **A warning says traceroot answered with a redirect.** The plugin does not follow redirects. Set the host (`TRACEROOT_OPENCODE_HOST_URL` or `TRACEROOT_HOST_URL`) to your traceroot API address, for example its `https://` form.
 
 ## License
