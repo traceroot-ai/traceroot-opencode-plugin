@@ -91,7 +91,7 @@ Plugin options go in the plugin's entry in `opencode.json`:
 | Prompts, model text, tool input and output | yes, cut to the character limit | no |
 | Error messages (they can quote files or prompts) | yes, cut to the character limit | no |
 
-Token usage is taken from each model call once. OpenCode reports none for a call that was cut off while the model was still answering; traceroot then estimates it from the captured text, usually too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
+Token usage is taken from each model call once. OpenCode reports it once the call and its tools are done. For a call cut off before that, because the model was still answering or because OpenCode closed while a command ran, traceroot estimates it from the captured text, usually far too low. Cost is not sent; traceroot prices the usage from its own model catalog. Usage OpenCode spends outside model calls of a turn, such as generating a session title, is not captured, so traceroot's totals can be slightly below OpenCode's own session total.
 
 A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish.
 
@@ -101,7 +101,7 @@ Not captured yet: subagent sessions as children of their parent turn (each shows
 
 - A turn is sent in the background when it ends. Tracing never changes the result of a turn.
 - Network errors, timeouts, HTTP 408, 429 and 5xx are retried, normally up to 3 attempts. Nothing is written to disk.
-- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The log warns about it, at most once a minute per reason.
+- A turn is lost when every attempt fails, traceroot rejects it (for example HTTP 401 for a wrong key), more than 20 turns or 32 MiB are waiting, or OpenCode exits before it is sent. The plugin's log lines say so, at most once a minute per reason, but OpenCode's background service does not show them (see [Troubleshooting](#troubleshooting)).
 - When OpenCode exits or reloads its plugins, it waits for unsent turns for up to 2 seconds. During a reload, new prompts and tool calls in that directory wait with it; afterwards, sending goes on in the background.
 - If that happens during a turn, the turn shows as interrupted until it ends. The complete turn is not sent if OpenCode exited, or if the plugin was away for more than a second or came back as another version. Detectors check only the first version of a turn that traceroot receives.
 - OpenCode's background service resumes a turn that its exit interrupted when it starts again. The resumed part is a trace of its own in the same session. It has no prompt, and its metadata says `resumed_after_restart`.
@@ -124,9 +124,9 @@ opencode plugin remove @traceroot-ai/opencode-plugin@next
 
 ## Troubleshooting
 
-- **Nothing shows up in traceroot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment the OpenCode service started with, then run `opencode service restart`.
-- **See the plugin's log lines.** Set `TRACEROOT_OPENCODE_DEBUG=true` and run one turn with a private server, which prints plugin output to the terminal: `opencode run --standalone --print-logs "hello"`. Lines start with `[traceroot]` and never contain your key or captured content.
-- **Is the plugin installed?** `opencode plugin list --builtin` lists it as `traceroot`.
+- **Nothing shows up in traceroot.** Check that `TRACE_TO_TRACEROOT=true` and an API key are set in the environment the OpenCode service started with, then run `opencode service restart`. If they are, look at the plugin's log lines: a wrong key, for example, drops every turn.
+- **See the plugin's log lines.** The background service does not show them. Run `opencode service stop`, then `opencode serve --service --print-logs`, and work in another terminal; stop it with Ctrl-C. For a single turn, use `opencode run --standalone --print-logs "hello"`. With `TRACEROOT_OPENCODE_DEBUG=true`, every delivered turn gets a line too. Lines start with `[traceroot]` and never contain your key or captured content.
+- **Is the plugin installed?** `opencode plugin list --builtin` lists it as `traceroot`. Right after a restart the list can be empty; run the command again after a few seconds.
 - **A warning says traceroot answered with a redirect.** The plugin does not follow redirects. Set the host (`TRACEROOT_OPENCODE_HOST_URL` or `TRACEROOT_HOST_URL`) to your traceroot API address, for example its `https://` form.
 
 ## Development
