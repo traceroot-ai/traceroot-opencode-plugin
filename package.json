@@ -30,6 +30,7 @@
     "@opentelemetry/sdk-trace-base": "2.12.1"
   },
   "devDependencies": {
+    "@opencode-ai/plugin": "1.19.6",
     "@opencode/plugin": "2.5.0",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.2",

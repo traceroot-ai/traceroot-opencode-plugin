@@ -145,6 +145,8 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));
     previousResults = tools.length > 0 ? tools.map((t) => ({ tool: t.name ?? "unknown", output: t.output })) : undefined;
   }
+  // OpenCode 1 runs a command's subagent without a model call that asks for it.
+  for (const tool of turn.tools.values()) if (!turn.steps.has(tool.stepId)) drafts.push(toolDraft(tool, rootId, terminal.at));
 
   function llmDraft(step: Step, spanId: string, parent: string, input: unknown, output: string | undefined): Draft {
     const attrs = common({ "traceroot.span.type": "LLM" });

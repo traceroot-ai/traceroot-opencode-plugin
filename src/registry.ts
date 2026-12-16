@@ -61,7 +61,7 @@ export class Capture {
   private readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   private readonly turns = new TurnAssembler();
   private live = 0;
-  private hostVersion = "unknown";
+  private app: HostContext["app"] = { version: "unknown" };
   /** When the last subscription closed. */
   private silentSince?: number;
   /**
@@ -98,7 +98,7 @@ export class Capture {
     place.instances.add(instance);
     if (this.uptime() < STARTUP_S) this.sinceStartup?.add(key);
     this.live += 1;
-    this.hostVersion = context.app.version;
+    this.app = context.app;
     const ignored = ignoredRoutingOptions(context.options ?? {});
     if (ignored.length > 0) {
       this.log.warn("routing-options", `ignored plugin option(s) ${ignored.join(", ")}: the traceroot key and host are read only from the environment`);
@@ -299,7 +299,7 @@ export class Capture {
       this.log.debug(`turn in session ${turn.sessionID} not captured: tracing is off for its directory`);
       return;
     }
-    const spans = buildSpans(turn, { settings, hostVersion: this.hostVersion });
+    const spans = buildSpans(turn, { settings, hostVersion: this.app.version });
     this.sender.enqueue(this.destination, traceIdFor(turn.sessionID, turn.key), spans);
   }
 }
