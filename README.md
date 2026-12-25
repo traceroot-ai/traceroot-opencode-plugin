@@ -72,11 +72,11 @@ OpenCode 1 has no command for this: delete the entry from the `plugin` list in y
 
 Tracing is opt-in. Set the following environment variables (or add them to your shell profile):
 
-| Variable | Required | Description |
-|---|---|---|
-| `TRACE_TO_TRACEROOT` | Yes | Set to `true` to turn tracing on. |
-| `TRACEROOT_API_KEY` | Yes | Your traceroot API key. Find it at [app.traceroot.ai](https://app.traceroot.ai) → Settings → API Keys. |
-| `TRACEROOT_HOST_URL` | No | traceroot base URL. Defaults to the hosted service. Set this only when self-hosting. |
+| Variable             | Required | Description                                                                                            |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| `TRACE_TO_TRACEROOT` | Yes      | Set to `true` to turn tracing on.                                                                      |
+| `TRACEROOT_API_KEY`  | Yes      | Your traceroot API key. Find it at [app.traceroot.ai](https://app.traceroot.ai) → Settings → API Keys. |
+| `TRACEROOT_HOST_URL` | No       | traceroot base URL. Defaults to the hosted service. Set this only when self-hosting.                   |
 
 Example (add to `~/.zshrc` or `~/.bashrc`):
 
@@ -100,15 +100,15 @@ If nothing shows up in traceroot, check that `TRACE_TO_TRACEROOT=true` and an AP
 <details>
 <summary>Optional settings</summary>
 
-| Plugin option | Environment variable | Default | Notes |
-|---|---|---|---|
-| `enabled` | `TRACE_TO_TRACEROOT` | off | Turn tracing on (an API key must also be set). |
-| (not allowed) | `TRACEROOT_OPENCODE_API_KEY`, then `TRACEROOT_API_KEY` | none | API key. |
-| (not allowed) | `TRACEROOT_OPENCODE_HOST_URL`, then `TRACEROOT_HOST_URL` | `https://app.traceroot.ai` | traceroot base URL. |
-| `captureContent` | `TRACEROOT_OPENCODE_CAPTURE_CONTENT`, `TRACEROOT_CAPTURE_CONTENT` | on | Capture prompts, outputs, tool input and output, and error messages. See [Privacy](#privacy). |
-| `maxChars` | `TRACEROOT_OPENCODE_MAX_CHARS` | `20000` | Maximum characters per captured field. |
-| `environment` | `TRACEROOT_ENVIRONMENT` | none | Environment label on each trace. |
-| `debug` | `TRACEROOT_OPENCODE_DEBUG` | off | Debug logging. |
+| Plugin option    | Environment variable                                              | Default                    | Notes                                                                                         |
+| ---------------- | ----------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------- |
+| `enabled`        | `TRACE_TO_TRACEROOT`                                              | off                        | Turn tracing on (an API key must also be set).                                                |
+| (not allowed)    | `TRACEROOT_OPENCODE_API_KEY`, then `TRACEROOT_API_KEY`            | none                       | API key.                                                                                      |
+| (not allowed)    | `TRACEROOT_OPENCODE_HOST_URL`, then `TRACEROOT_HOST_URL`          | `https://app.traceroot.ai` | traceroot base URL.                                                                           |
+| `captureContent` | `TRACEROOT_OPENCODE_CAPTURE_CONTENT`, `TRACEROOT_CAPTURE_CONTENT` | on                         | Capture prompts, outputs, tool input and output, and error messages. See [Privacy](#privacy). |
+| `maxChars`       | `TRACEROOT_OPENCODE_MAX_CHARS`                                    | `20000`                    | Maximum characters per captured field.                                                        |
+| `environment`    | `TRACEROOT_ENVIRONMENT`                                           | none                       | Environment label on each trace.                                                              |
+| `debug`          | `TRACEROOT_OPENCODE_DEBUG`                                        | off                        | Debug logging.                                                                                |
 
 Plugin options go in the plugin's entry in `opencode.json`:
 
@@ -124,9 +124,7 @@ In OpenCode 1:
 
 ```json
 {
-  "plugin": [
-    ["@traceroot-ai/opencode-plugin", { "captureContent": false }]
-  ]
+  "plugin": [["@traceroot-ai/opencode-plugin", { "captureContent": false }]]
 }
 ```
 
@@ -167,15 +165,15 @@ To turn tracing off:
 
 Only what appears in your traces is sent to your traceroot host. If your tools handle secrets, their input and output are part of the trace, unless you turn content off with `TRACEROOT_CAPTURE_CONTENT=false` or `"captureContent": false`:
 
-| | Content on | Content off |
-|---|---|---|
-| Session id, turn and step structure, timestamps | yes | yes |
-| Model id, provider (in the model call's metadata), token usage per model call | yes | yes |
-| Tool names, success or failure | yes | yes |
-| Turn outcome: succeeded, failed, interrupted and why | yes | yes |
-| Error type and HTTP status | yes | yes |
-| Prompts, model text, tool input and output | yes, cut to the character limit | no |
-| Error messages (they can quote files or prompts) | yes, cut to the character limit | no |
+|                                                                               | Content on                      | Content off |
+| ----------------------------------------------------------------------------- | ------------------------------- | ----------- |
+| Session id, turn and step structure, timestamps                               | yes                             | yes         |
+| Model id, provider (in the model call's metadata), token usage per model call | yes                             | yes         |
+| Tool names, success or failure                                                | yes                             | yes         |
+| Turn outcome: succeeded, failed, interrupted and why                          | yes                             | yes         |
+| Error type and HTTP status                                                    | yes                             | yes         |
+| Prompts, model text, tool input and output                                    | yes, cut to the character limit | no          |
+| Error messages (they can quote files or prompts)                              | yes, cut to the character limit | no          |
 
 ## License
 

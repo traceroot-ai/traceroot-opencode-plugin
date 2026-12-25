@@ -1,7 +1,7 @@
 // The parts of the OpenCode v2 plugin context this plugin uses. `host-check.ts`
 // proves at type-check time that the real `@opencode/plugin` context satisfies them.
 
-import type { SUBSCRIBED_TYPES } from "./turns.js";
+import type { SUBSCRIBED_TYPES } from './turns.js';
 
 /** The OpenCode event types the plugin subscribes to; host-check.ts proves each one exists. */
 export type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];
@@ -27,7 +27,10 @@ export type HostContext = {
   /** OpenCode 1: the instance's turns have ended when it is cleaned up, and another one may already run in its directory. */
   readonly endsTurns?: boolean;
   readonly event: {
-    subscribe(options: { types: ReadonlyArray<SubscribedType>; signal: AbortSignal }): AsyncIterable<unknown>;
+    subscribe(options: {
+      types: ReadonlyArray<SubscribedType>;
+      signal: AbortSignal;
+    }): AsyncIterable<unknown>;
   };
 };
 

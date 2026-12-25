@@ -1,17 +1,24 @@
-import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
-import type { Destination } from "./config.js";
-import type { Logger } from "./log.js";
-import { splitBySize } from "./size.js";
-import { PLUGIN_NAME, PLUGIN_VERSION } from "./version.js";
+import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import type { Destination } from './config.js';
+import type { Logger } from './log.js';
+import { splitBySize } from './size.js';
+import { PLUGIN_NAME, PLUGIN_VERSION } from './version.js';
 
 /** Sends one request body; resolves with the HTTP status, rejects on a network error or abort. */
-export type Transport = (url: string, init: { body: Uint8Array; headers: Record<string, string>; signal: AbortSignal }) => Promise<number>;
+export type Transport = (
+  url: string,
+  init: { body: Uint8Array; headers: Record<string, string>; signal: AbortSignal },
+) => Promise<number>;
 
 export const fetchTransport: Transport = async (url, init) => {
   // A redirect is not followed: its target's answer is not TraceRoot accepting the turn.
   const response = await fetch(url, {
-    method: "POST", body: init.body as Uint8Array<ArrayBuffer>, headers: init.headers, signal: init.signal, redirect: "manual",
+    method: 'POST',
+    body: init.body as Uint8Array<ArrayBuffer>,
+    headers: init.headers,
+    signal: init.signal,
+    redirect: 'manual',
   });
   // Read the body so the connection is released.
   await response.arrayBuffer().catch(() => undefined);
@@ -53,7 +60,7 @@ type Job = {
   /** When to send it next, on the monotonic clock. */
   due: number;
 };
-type Outcome = "accepted" | "retry" | "rejected";
+type Outcome = 'accepted' | 'retry' | 'rejected';
 
 const isRetryable = (status: number): boolean => status === 408 || status === 429 || status >= 500;
 
@@ -86,10 +93,14 @@ export class Sender {
   enqueue(destination: Destination, traceId: string, spans: ReadableSpan[]): boolean {
     if (spans.length === 0) return false;
     const batches: Batch[] = [];
-    for (const group of splitBySize(spans, this.limits.maxRequestBytes, this.limits.maxSpansPerRequest)) {
+    for (const group of splitBySize(
+      spans,
+      this.limits.maxRequestBytes,
+      this.limits.maxSpansPerRequest,
+    )) {
       const body = ProtobufTraceSerializer.serializeRequest(group);
       if (!body) {
-        this.log.warn("serialize", `could not serialize trace ${traceId}; it was not sent`);
+        this.log.warn('serialize', `could not serialize trace ${traceId}; it was not sent`);
         return false;
       }
       batches.push({ body, accepted: false });
@@ -122,7 +133,10 @@ export class Sender {
     // The tries made for this call do not count, also when it ended in the middle of one.
     for (const job of this.queue) job.attempts = job === this.sending ? 1 : 0;
     if (this.queue.length > 0) {
-      this.log.warn("flush", `${this.queue.length} trace(s) not delivered yet; they are lost if OpenCode is shutting down`);
+      this.log.warn(
+        'flush',
+        `${this.queue.length} trace(s) not delivered yet; they are lost if OpenCode is shutting down`,
+      );
     }
   }
 
@@ -133,11 +147,17 @@ export class Sender {
   private enforceBound(): void {
     const waiting = this.queue.filter((job) => job !== this.sending);
     let bytes = waiting.reduce((n, job) => n + job.bytes, 0);
-    while (waiting.length > 1 && (waiting.length > this.limits.maxQueuedTurns || bytes > this.limits.maxQueuedBytes)) {
+    while (
+      waiting.length > 1 &&
+      (waiting.length > this.limits.maxQueuedTurns || bytes > this.limits.maxQueuedBytes)
+    ) {
       const oldest = waiting.shift()!;
       bytes -= oldest.bytes;
       this.remove(oldest);
-      this.log.warn("queue-full", `send queue full: dropped trace ${oldest.traceId}; it was not delivered`);
+      this.log.warn(
+        'queue-full',
+        `send queue full: dropped trace ${oldest.traceId}; it was not delivered`,
+      );
     }
   }
 
@@ -155,9 +175,9 @@ export class Sender {
         this.sending = job;
         const outcome = await this.attempt(job);
         this.sending = undefined;
-        if (outcome === "retry" && this.schedule(job)) continue;
+        if (outcome === 'retry' && this.schedule(job)) continue;
         this.remove(job);
-        if (outcome === "accepted") this.log.debug(`delivered trace ${job.traceId}`);
+        if (outcome === 'accepted') this.log.debug(`delivered trace ${job.traceId}`);
       }
     } catch {
       // Only writing a log line can fail here. The next turn starts sending again.
@@ -179,11 +199,14 @@ export class Sender {
     const delay = retryDelaysMs[job.attempts - 1];
     if (this.waiting.size > 0) {
       // Use the time left before a possible exit. After the last try, wait as after a first one.
-      job.due = performance.now() + (delay === undefined ? retryDelaysMs[0] ?? 0 : 0);
+      job.due = performance.now() + (delay === undefined ? (retryDelaysMs[0] ?? 0) : 0);
       return true;
     }
     if (delay === undefined) {
-      this.log.warn("give-up", `trace ${job.traceId} not delivered after ${job.attempts} attempts; it was dropped`);
+      this.log.warn(
+        'give-up',
+        `trace ${job.traceId} not delivered after ${job.attempts} attempts; it was dropped`,
+      );
       return false;
     }
     job.due = performance.now() + delay;
@@ -195,37 +218,53 @@ export class Sender {
     job.attempts += 1;
     const url = `${job.destination.hostUrl}/api/v1/public/traces`;
     const headers = {
-      "Content-Type": "application/x-protobuf",
+      'Content-Type': 'application/x-protobuf',
       Authorization: `Bearer ${job.destination.apiKey}`,
-      "x-traceroot-sdk-name": PLUGIN_NAME,
-      "x-traceroot-sdk-version": PLUGIN_VERSION,
+      'x-traceroot-sdk-name': PLUGIN_NAME,
+      'x-traceroot-sdk-version': PLUGIN_VERSION,
     };
     for (const batch of job.batches) {
       if (batch.accepted) continue;
       let status: number;
       try {
-        status = await this.transport(url, { body: batch.body, headers, signal: AbortSignal.timeout(this.limits.attemptTimeoutMs) });
+        status = await this.transport(url, {
+          body: batch.body,
+          headers,
+          signal: AbortSignal.timeout(this.limits.attemptTimeoutMs),
+        });
       } catch (error) {
         const kind = errorClass(error);
-        this.log.warn(`network:${kind}`, `sending trace ${job.traceId} failed (${kind}); attempt ${job.attempts}`);
-        return "retry";
+        this.log.warn(
+          `network:${kind}`,
+          `sending trace ${job.traceId} failed (${kind}); attempt ${job.attempts}`,
+        );
+        return 'retry';
       }
       if (status >= 200 && status < 300) {
         batch.accepted = true;
         continue;
       }
       if (isRetryable(status)) {
-        this.log.warn(`http:${status}`, `traceroot answered HTTP ${status} for trace ${job.traceId}; attempt ${job.attempts}`);
-        return "retry";
+        this.log.warn(
+          `http:${status}`,
+          `traceroot answered HTTP ${status} for trace ${job.traceId}; attempt ${job.attempts}`,
+        );
+        return 'retry';
       }
       if (status >= 300 && status < 400) {
-        this.log.warn("redirect", `traceroot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the traceroot API address, for example its https:// address. Trace ${job.traceId} was dropped`);
-        return "rejected";
+        this.log.warn(
+          'redirect',
+          `traceroot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the traceroot API address, for example its https:// address. Trace ${job.traceId} was dropped`,
+        );
+        return 'rejected';
       }
-      this.log.warn(`http:${status}`, `traceroot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`);
-      return "rejected";
+      this.log.warn(
+        `http:${status}`,
+        `traceroot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`,
+      );
+      return 'rejected';
     }
-    return "accepted";
+    return 'accepted';
   }
 
   /** Turns waiting or being sent (for tests and debug logs). */
@@ -237,9 +276,11 @@ export class Sender {
 /** A short, credential-free name for a network error: its code when it has one (also on its cause), else its class. */
 export function errorClass(error: unknown): string {
   const code = (e: unknown): string | undefined =>
-    e && typeof e === "object" && typeof (e as { code?: unknown }).code === "string" ? (e as { code: string }).code : undefined;
+    e && typeof e === 'object' && typeof (e as { code?: unknown }).code === 'string'
+      ? (e as { code: string }).code
+      : undefined;
   if (error instanceof Error) return code(error) ?? code(error.cause) ?? error.name;
-  return "unknown";
+  return 'unknown';
 }
 
 /** Waits for `promise`, at most `ms`; leaves no timer behind when `promise` settles first. */
@@ -254,9 +295,9 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(done, ms);
     function done() {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
+      signal?.removeEventListener('abort', done);
       resolve();
     }
-    signal?.addEventListener("abort", done, { once: true });
+    signal?.addEventListener('abort', done, { once: true });
   });
 }

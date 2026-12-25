@@ -15,17 +15,17 @@ export type Settings = {
   debug: boolean;
 };
 
-export const DEFAULT_HOST_URL = "https://app.traceroot.ai";
+export const DEFAULT_HOST_URL = 'https://app.traceroot.ai';
 export const DEFAULT_MAX_CHARS = 20_000;
 
 // Plugin options that would choose where the user's key is sent. A project's
 // opencode.json can add plugin options, so these are never read from options.
-const ROUTING_OPTIONS = ["apiKey", "api_key", "hostUrl", "host_url"];
+const ROUTING_OPTIONS = ['apiKey', 'api_key', 'hostUrl', 'host_url'];
 
 function envValue(env: Env, ...keys: string[]): string | undefined {
   for (const key of keys) {
     const value = env[key];
-    if (value !== undefined && value.trim() !== "") return value.trim();
+    if (value !== undefined && value.trim() !== '') return value.trim();
   }
   return undefined;
 }
@@ -34,10 +34,10 @@ function envValue(env: Env, ...keys: string[]): string | undefined {
 export function flag(value: unknown): boolean | undefined {
   if (value === true || value === 1) return true;
   if (value === false || value === 0) return false;
-  if (typeof value !== "string") return undefined;
+  if (typeof value !== 'string') return undefined;
   const v = value.trim().toLowerCase();
-  if (["1", "true", "yes", "on"].includes(v)) return true;
-  if (["0", "false", "no", "off"].includes(v)) return false;
+  if (['1', 'true', 'yes', 'on'].includes(v)) return true;
+  if (['0', 'false', 'no', 'off'].includes(v)) return false;
   return undefined;
 }
 
@@ -50,15 +50,17 @@ function isOff(value: unknown): boolean {
 }
 
 function positiveInt(value: unknown): number | undefined {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : NaN;
+  const n =
+    typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
 export function readDestination(env: Env): Destination | undefined {
-  const apiKey = envValue(env, "TRACEROOT_OPENCODE_API_KEY", "TRACEROOT_API_KEY");
+  const apiKey = envValue(env, 'TRACEROOT_OPENCODE_API_KEY', 'TRACEROOT_API_KEY');
   if (!apiKey) return undefined;
-  const hostUrl = (envValue(env, "TRACEROOT_OPENCODE_HOST_URL", "TRACEROOT_HOST_URL") ?? DEFAULT_HOST_URL)
-    .replace(/\/+$/, "");
+  const hostUrl = (
+    envValue(env, 'TRACEROOT_OPENCODE_HOST_URL', 'TRACEROOT_HOST_URL') ?? DEFAULT_HOST_URL
+  ).replace(/\/+$/, '');
   return { hostUrl, apiKey };
 }
 
@@ -85,20 +87,30 @@ export function ignoredRoutingOptions(options: Readonly<Record<string, unknown>>
  * limit applies. Tracing needs an explicit true somewhere and an API key.
  */
 export function resolveSettings(
-  env: Env, optionSets: ReadonlyArray<Readonly<Record<string, unknown>>>, hasKey: boolean,
+  env: Env,
+  optionSets: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  hasKey: boolean,
 ): Settings {
   const enabledValues = [env.TRACE_TO_TRACEROOT, ...optionSets.map((o) => o.enabled)];
-  const contentValues = [env.TRACEROOT_OPENCODE_CAPTURE_CONTENT, env.TRACEROOT_CAPTURE_CONTENT, ...optionSets.map((o) => o.captureContent)];
-  const limits = [positiveInt(env.TRACEROOT_OPENCODE_MAX_CHARS), ...optionSets.map((o) => positiveInt(o.maxChars))]
-    .filter((n): n is number => n !== undefined);
+  const contentValues = [
+    env.TRACEROOT_OPENCODE_CAPTURE_CONTENT,
+    env.TRACEROOT_CAPTURE_CONTENT,
+    ...optionSets.map((o) => o.captureContent),
+  ];
+  const limits = [
+    positiveInt(env.TRACEROOT_OPENCODE_MAX_CHARS),
+    ...optionSets.map((o) => positiveInt(o.maxChars)),
+  ].filter((n): n is number => n !== undefined);
   const debugValues = [flag(env.TRACEROOT_OPENCODE_DEBUG), ...optionSets.map((o) => flag(o.debug))];
-  const optionEnvironment = optionSets.map((o) => o.environment).find((v): v is string => typeof v === "string" && v !== "");
+  const optionEnvironment = optionSets
+    .map((o) => o.environment)
+    .find((v): v is string => typeof v === 'string' && v !== '');
 
   return {
     enabled: hasKey && !enabledValues.some(isOff) && enabledValues.some((v) => flag(v) === true),
     captureContent: !contentValues.some(isOff),
     maxChars: limits.length > 0 ? Math.min(...limits) : DEFAULT_MAX_CHARS,
-    environment: envValue(env, "TRACEROOT_ENVIRONMENT") ?? optionEnvironment,
+    environment: envValue(env, 'TRACEROOT_ENVIRONMENT') ?? optionEnvironment,
     debug: debugValues.includes(true),
   };
 }

@@ -1,6 +1,6 @@
-import type { Cleanup, HostEvent } from "./host.js";
-import { Logger } from "./log.js";
-import type { Capture } from "./registry.js";
+import type { Cleanup, HostEvent } from './host.js';
+import { Logger } from './log.js';
+import type { Capture } from './registry.js';
 
 // OpenCode 1 has another plugin API and other events than OpenCode 2. This file turns them into the
 // OpenCode 2 events the rest of the plugin works with, so that both versions share everything else.
@@ -10,7 +10,9 @@ export type V1Input = {
   readonly directory: string;
   readonly client: {
     readonly app: {
-      log(options: { body: { service: string; level: "info" | "warn"; message: string } }): Promise<unknown>;
+      log(options: {
+        body: { service: string; level: 'info' | 'warn'; message: string };
+      }): Promise<unknown>;
     };
   };
 };
@@ -18,9 +20,10 @@ export type V1Event = { readonly id?: string; readonly type: string; readonly pr
 export type V1Hooks = { event(input: { event: V1Event }): Promise<void>; dispose: Cleanup };
 
 type Data = Record<string, unknown>;
-const asData = (v: unknown): Data => (v && typeof v === "object" ? (v as Data) : {});
-const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const asData = (v: unknown): Data => (v && typeof v === 'object' ? (v as Data) : {});
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const num = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
 /** One assistant message. It is a model call once OpenCode opens a step in it. */
 type Call = {
@@ -32,7 +35,7 @@ type Call = {
   /** The end last passed on, to pass a later change on once. */
   ended?: string;
   texts: Map<string, number>;
-  tools: Map<string, "called" | "ended">;
+  tools: Map<string, 'called' | 'ended'>;
 };
 
 /** From "busy" until the session is idle for good. */
@@ -60,14 +63,18 @@ type Session = {
 
 const MAX_SESSIONS = 512;
 const MAX_USERS = 64;
-const ABORTED = "MessageAbortedError";
+const ABORTED = 'MessageAbortedError';
 
 /** OpenCode 1's error as OpenCode 2 writes it. */
 function hostError(v: unknown): Data {
   const e = asData(v);
   const data = asData(e.data);
-  const name = str(e.name) ?? "UnknownError";
-  return { type: name === ABORTED ? "aborted" : name, message: str(data.message) ?? "", status: num(data.statusCode) };
+  const name = str(e.name) ?? 'UnknownError';
+  return {
+    type: name === ABORTED ? 'aborted' : name,
+    message: str(data.message) ?? '',
+    status: num(data.statusCode),
+  };
 }
 
 /** Translates the events of one OpenCode 1 plugin instance, which sees one directory. Pure: it only keeps state in memory. */
@@ -78,7 +85,10 @@ export class V1Translator {
   /** The id of the event being translated. */
   private source?: string;
 
-  constructor(private readonly directory: string, private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly directory: string,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   handle(event: V1Event): HostEvent[] {
     const p = asData(event.properties);
@@ -91,36 +101,36 @@ export class V1Translator {
     const s = this.session(id);
     const emit = this.emitter(id, out);
     switch (event.type) {
-      case "session.status": {
+      case 'session.status': {
         const status = str(asData(p.status).type);
         const call = s.run?.last;
-        if (status === "busy") this.start(s, event.id, emit);
-        else if (status === "idle") this.idle(s, emit);
-        else if (status === "retry" && call && !call.ended) {
+        if (status === 'busy') this.start(s, event.id, emit);
+        else if (status === 'idle') this.idle(s, emit);
+        else if (status === 'retry' && call && !call.ended) {
           this.open(s, call, emit);
-          emit("session.retry.scheduled", this.now(), { assistantMessageID: call.id });
+          emit('session.retry.scheduled', this.now(), { assistantMessageID: call.id });
         }
         break;
       }
-      case "session.error":
+      case 'session.error':
         if (s.run) s.run.error = p.error;
         break;
-      case "session.created":
+      case 'session.created':
         s.createdAt = num(asData(info.time).created) ?? 0;
         break;
-      case "session.deleted":
+      case 'session.deleted':
         if (s.run) {
           s.run.error ??= { name: ABORTED };
           this.end(s, emit);
         }
         this.sessions.delete(id);
         break;
-      case "message.updated":
-        if (info.role === "user") this.user(s, info);
-        else if (info.role === "assistant" && s.run) this.assistant(s, info, emit);
+      case 'message.updated':
+        if (info.role === 'user') this.user(s, info);
+        else if (info.role === 'assistant' && s.run) this.assistant(s, info, emit);
         break;
-      case "message.part.updated":
-        if (s.users.has(str(part.messageID) ?? "")) this.prompt(s, part, emit);
+      case 'message.part.updated':
+        if (s.users.has(str(part.messageID) ?? '')) this.prompt(s, part, emit);
         else this.part(s, part, emit);
         break;
     }
@@ -132,7 +142,8 @@ export class V1Translator {
     const out: HostEvent[] = [];
     this.source = undefined;
     for (const [id, s] of this.sessions) {
-      if (s.run && ![...others].some((other) => other.runs(id, s.run!.id))) this.end(s, this.emitter(id, out), "shutdown");
+      if (s.run && ![...others].some((other) => other.runs(id, s.run!.id)))
+        this.end(s, this.emitter(id, out), 'shutdown');
     }
     this.closed = true;
     return out;
@@ -146,8 +157,16 @@ export class V1Translator {
   private emitter(sessionID: string, out: HostEvent[]): Emit {
     return (type, created, data = {}, id) => {
       this.n += 1;
-      id ??= this.source ? `${this.source}:${type}:${out.length}` : `${sessionID}:${this.n}:${created}`;
-      out.push({ id: `v1:${id}`, created, type, location: { directory: this.directory }, data: { sessionID, ...data } });
+      id ??= this.source
+        ? `${this.source}:${type}:${out.length}`
+        : `${sessionID}:${this.n}:${created}`;
+      out.push({
+        id: `v1:${id}`,
+        created,
+        type,
+        location: { directory: this.directory },
+        data: { sessionID, ...data },
+      });
     };
   }
 
@@ -176,7 +195,7 @@ export class V1Translator {
     const { run } = s;
     if (!run || run.published) return;
     run.published = true;
-    emit("session.execution.started", run.startedAt, {}, run.id);
+    emit('session.execution.started', run.startedAt, {}, run.id);
     for (const [id, text] of s.waiting) this.deliver(run, id, text, emit);
     s.waiting.clear();
   }
@@ -185,8 +204,8 @@ export class V1Translator {
     // After a context overflow, OpenCode compacts the session and repeats the prompt.
     if (run.last?.info.summary && run.prompts.has(text)) return;
     run.prompts.add(text);
-    emit("session.inbox.enqueued", this.now(), { inboxID, item: { payload: { text } } });
-    emit("session.inbox.delivered", this.now(), { inboxID });
+    emit('session.inbox.enqueued', this.now(), { inboxID, item: { payload: { text } } });
+    emit('session.inbox.delivered', this.now(), { inboxID });
   }
 
   /**
@@ -210,23 +229,25 @@ export class V1Translator {
     return !call.opened && (call.shell === true || call.tools.size > 0);
   }
 
-  private end(s: Session, emit: Emit, reason: "user" | "shutdown" = "user"): void {
+  private end(s: Session, emit: Emit, reason: 'user' | 'shutdown' = 'user'): void {
     const run = s.run!;
     const { last } = run;
     const at = this.now();
     if (s.waiting.size > 0 && !last?.shell && !run.idle) this.publish(s, emit);
     let error = last?.info.error;
     // At closing, an error is the call's own only if OpenCode reported the session idle after it.
-    if (reason === "user" || run.idle || !last) error ??= run.error;
+    if (reason === 'user' || run.idle || !last) error ??= run.error;
     // The run broke off, and no error says why. A compaction is stopped like this too, while OpenCode prepares it.
-    if (!error && reason === "user" && last && !last.ended && !last.info.summary) error = { name: "UnknownError" };
-    const stopped = asData(error).name === ABORTED || (!error && (reason === "shutdown" || !last?.opened));
+    if (!error && reason === 'user' && last && !last.ended && !last.info.summary)
+      error = { name: 'UnknownError' };
+    const stopped =
+      asData(error).name === ABORTED || (!error && (reason === 'shutdown' || !last?.opened));
     if (last && !last.ended && error && !stopped) this.complete(s, last, at, error, emit);
     s.run = undefined;
     if (!run.published) return;
-    if (stopped) emit("session.execution.interrupted", at, { reason });
-    else if (error) emit("session.execution.failed", at, { error: hostError(error) });
-    else emit("session.execution.succeeded", at);
+    if (stopped) emit('session.execution.interrupted', at, { reason });
+    else if (error) emit('session.execution.failed', at, { error: hostError(error) });
+    else emit('session.execution.succeeded', at);
   }
 
   private user(s: Session, info: Data): void {
@@ -240,7 +261,12 @@ export class V1Translator {
   /** A part of a user message. Text OpenCode adds itself, such as an attached file's content, is marked synthetic. */
   private prompt(s: Session, part: Data, emit: Emit): void {
     const id = str(part.id);
-    const text = part.type === "subtask" ? str(part.prompt) : part.type === "text" && !part.synthetic && !part.ignored ? str(part.text) : undefined;
+    const text =
+      part.type === 'subtask'
+        ? str(part.prompt)
+        : part.type === 'text' && !part.synthetic && !part.ignored
+          ? str(part.text)
+          : undefined;
     if (!id || text === undefined) return;
     if (s.run?.published && !s.run.idle) return this.deliver(s.run, id, text, emit);
     s.waiting.set(id, text);
@@ -263,9 +289,10 @@ export class V1Translator {
     call.info = info;
     if (completed === undefined) return;
     // OpenCode compacts the session and goes on after a context overflow, and leaves the error out of the message.
-    const overflow = asData(run.error).name === "ContextOverflowError" ? run.error : undefined;
+    const overflow = asData(run.error).name === 'ContextOverflowError' ? run.error : undefined;
     // A call that the user stops while OpenCode waits to retry it has neither an error nor a finish reason.
-    if (call.opened && !info.finish && !overflow) call.info = { ...info, error: info.error ?? { name: ABORTED, data: { message: "Aborted" } } };
+    if (call.opened && !info.finish && !overflow)
+      call.info = { ...info, error: info.error ?? { name: ABORTED, data: { message: 'Aborted' } } };
     this.complete(s, call, completed, call.info.error ?? overflow, emit);
   }
 
@@ -281,9 +308,14 @@ export class V1Translator {
     this.open(s, call, emit);
     const t = asData(info.tokens);
     const cache = asData(t.cache);
-    const reported = [t.input, t.output, t.reasoning, cache.read, cache.write].some((n) => (num(n) ?? 0) > 0);
-    emit(error ? "session.step.failed" : "session.step.ended", at, {
-      assistantMessageID: id, finish: str(info.finish), tokens: reported ? info.tokens : undefined, error,
+    const reported = [t.input, t.output, t.reasoning, cache.read, cache.write].some(
+      (n) => (num(n) ?? 0) > 0,
+    );
+    emit(error ? 'session.step.failed' : 'session.step.ended', at, {
+      assistantMessageID: id,
+      finish: str(info.finish),
+      tokens: reported ? info.tokens : undefined,
+      error,
     });
   }
 
@@ -293,33 +325,43 @@ export class V1Translator {
     this.publish(s, emit);
     const { info } = call;
     const started = num(asData(info.time).created) ?? this.now();
-    emit("session.step.started", started, {
-      assistantMessageID: call.id, agent: str(info.agent) ?? str(info.mode), started,
-      model: { id: str(info.modelID), providerID: str(info.providerID), variant: str(info.variant) },
+    emit('session.step.started', started, {
+      assistantMessageID: call.id,
+      agent: str(info.agent) ?? str(info.mode),
+      started,
+      model: {
+        id: str(info.modelID),
+        providerID: str(info.providerID),
+        variant: str(info.variant),
+      },
     });
   }
 
   private part(s: Session, part: Data, emit: Emit): void {
-    const call = s.run?.calls.get(str(part.messageID) ?? "");
+    const call = s.run?.calls.get(str(part.messageID) ?? '');
     const id = str(part.id);
     if (!call || !id) return;
-    if (part.type === "step-start") this.open(s, call, emit);
-    if (part.type === "text") this.text(call, id, part, emit);
-    if (part.type === "tool") this.tool(s, call, part, emit);
+    if (part.type === 'step-start') this.open(s, call, emit);
+    if (part.type === 'text') this.text(call, id, part, emit);
+    if (part.type === 'tool') this.tool(s, call, part, emit);
   }
 
   private text(call: Call, id: string, part: Data, emit: Emit): void {
     const end = num(asData(part.time).end);
     if (end === undefined) return;
     if (!call.texts.has(id)) call.texts.set(id, call.texts.size);
-    emit("session.text.ended", end, { assistantMessageID: call.id, ordinal: call.texts.get(id), text: str(part.text) });
+    emit('session.text.ended', end, {
+      assistantMessageID: call.id,
+      ordinal: call.texts.get(id),
+      text: str(part.text),
+    });
   }
 
   private tool(s: Session, call: Call, part: Data, emit: Emit): void {
     const id = str(part.callID);
     const state = asData(part.state);
-    if (!id || state.status === "pending" || call.tools.get(id) === "ended") return;
-    if (!call.opened && part.tool !== "task") {
+    if (!id || state.status === 'pending' || call.tools.get(id) === 'ended') return;
+    if (!call.opened && part.tool !== 'task') {
       call.shell = true;
       return;
     }
@@ -328,20 +370,34 @@ export class V1Translator {
     const time = asData(state.time);
     const executed = asData(part.metadata).providerExecuted === true;
     if (!call.tools.has(id)) {
-      call.tools.set(id, "called");
+      call.tools.set(id, 'called');
       const start = num(time.start) ?? this.now();
-      emit("session.tool.input.started", start, { ...key, name: str(part.tool) });
-      emit("session.tool.called", start, { ...key, input: state.input, executed });
+      emit('session.tool.input.started', start, { ...key, name: str(part.tool) });
+      emit('session.tool.called', start, { ...key, input: state.input, executed });
     }
-    if (state.status !== "completed" && state.status !== "error") return;
-    call.tools.set(id, "ended");
+    if (state.status !== 'completed' && state.status !== 'error') return;
+    call.tools.set(id, 'ended');
     const end = num(time.end) ?? this.now();
-    if (state.status === "completed") {
-      const files = Array.isArray(state.attachments) ? state.attachments.map((f) => ({ type: "file", name: asData(f).filename, mime: asData(f).mime })) : [];
-      emit("session.tool.success", end, { ...key, content: [{ type: "text", text: str(state.output) ?? "" }, ...files], executed });
+    if (state.status === 'completed') {
+      const files = Array.isArray(state.attachments)
+        ? state.attachments.map((f) => ({
+            type: 'file',
+            name: asData(f).filename,
+            mime: asData(f).mime,
+          }))
+        : [];
+      emit('session.tool.success', end, {
+        ...key,
+        content: [{ type: 'text', text: str(state.output) ?? '' }, ...files],
+        executed,
+      });
     } else {
-      const type = asData(state.metadata).interrupted === true ? "aborted" : "tool.execution";
-      emit("session.tool.failed", end, { ...key, error: { type, message: str(state.error) ?? "" }, executed });
+      const type = asData(state.metadata).interrupted === true ? 'aborted' : 'tool.execution';
+      emit('session.tool.failed', end, {
+        ...key,
+        error: { type, message: str(state.error) ?? '' },
+        executed,
+      });
     }
   }
 }
@@ -357,24 +413,37 @@ const places = new Map<string, Place>();
 
 /** What a plugin writes to stderr can end up in the middle of OpenCode 1's terminal UI, so its own log takes the lines. */
 export const v1Logger = ({ client }: V1Input): Logger =>
-  new Logger((message, level) => void (async () => client.app.log({ body: { service: "traceroot", level, message } }))().catch(() => undefined));
+  new Logger(
+    (message, level) =>
+      void (async () => client.app.log({ body: { service: 'traceroot', level, message } }))().catch(
+        () => undefined,
+      ),
+  );
 
 /** Connects one OpenCode 1 plugin instance, which sees one directory, to the capture. */
-export function connectV1(input: V1Input, options: Record<string, unknown> | undefined, capture: Capture): V1Hooks {
+export function connectV1(
+  input: V1Input,
+  options: Record<string, unknown> | undefined,
+  capture: Capture,
+): V1Hooks {
   const { directory } = input;
   const translator = new V1Translator(directory);
   const place: Place = places.get(directory) ?? { instances: new Set() };
   places.set(directory, place);
   place.instances.add(translator);
-  const app = { version: "1" };
+  const app = { version: '1' };
   void readVersion(input).then((version) => (app.version = version ?? app.version));
   // OpenCode 1 calls a hook for each event instead of handing out a stream. Every instance passes its
   // events on while the capture is subscribed to the directory, which lasts until the signal aborts.
   const pass = (translate: () => HostEvent[]): void => {
     try {
-      for (const event of translate()) if (place.subscription && !place.subscription.aborted) capture.handle(event);
+      for (const event of translate())
+        if (place.subscription && !place.subscription.aborted) capture.handle(event);
     } catch (error) {
-      capture.log.warn("handle", `could not handle an OpenCode event (${error instanceof Error ? error.name : "unknown"})`);
+      capture.log.warn(
+        'handle',
+        `could not handle an OpenCode event (${error instanceof Error ? error.name : 'unknown'})`,
+      );
     }
   };
   const cleanup = capture.register({
@@ -383,9 +452,13 @@ export function connectV1(input: V1Input, options: Record<string, unknown> | und
     options: options ?? {},
     endsTurns: true,
     event: {
+      // OpenCode 1 hands events to the event hook instead, so this stream yields nothing: it only
+      // records whether the capture is listening, which the event hook checks.
+      // eslint-disable-next-line require-yield
       async *subscribe({ signal }) {
         place.subscription = signal;
-        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        if (!signal.aborted)
+          await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
       },
     },
   });
@@ -405,8 +478,10 @@ export function connectV1(input: V1Input, options: Record<string, unknown> | und
 /** OpenCode 1 tells its version only through its server, and the plugin's client has no method for that call. */
 async function readVersion({ client }: V1Input): Promise<string | undefined> {
   try {
-    const { _client } = client as { _client?: { get(options: { url: string }): Promise<{ data?: unknown }> } };
-    return str(asData((await _client?.get({ url: "/global/health" }))?.data).version);
+    const { _client } = client as {
+      _client?: { get(options: { url: string }): Promise<{ data?: unknown }> };
+    };
+    return str(asData((await _client?.get({ url: '/global/health' }))?.data).version);
   } catch {
     return undefined;
   }

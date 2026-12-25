@@ -1,5 +1,5 @@
-import type { Settings } from "./config.js";
-import type { HostEvent } from "./host.js";
+import type { Settings } from './config.js';
+import type { HostEvent } from './host.js';
 
 /** OpenCode's structured error (session.*.failed). */
 export type HostError = { type: string; message: string; status?: number };
@@ -43,9 +43,9 @@ export type ToolCall = {
 };
 
 export type Terminal =
-  | { kind: "succeeded"; at: number }
-  | { kind: "failed"; at: number; error: HostError }
-  | { kind: "interrupted"; at: number; reason: string; synthesized: boolean };
+  | { kind: 'succeeded'; at: number }
+  | { kind: 'failed'; at: number; error: HostError }
+  | { kind: 'interrupted'; at: number; reason: string; synthesized: boolean };
 
 /** One OpenCode execution: everything between session.execution.started and its terminal event. */
 export type Turn = {
@@ -68,23 +68,23 @@ export type Turn = {
 };
 
 export const SUBSCRIBED_TYPES = [
-  "session.created",
-  "session.moved",
-  "session.inbox.enqueued",
-  "session.inbox.delivered",
-  "session.execution.started",
-  "session.execution.succeeded",
-  "session.execution.failed",
-  "session.execution.interrupted",
-  "session.step.started",
-  "session.step.ended",
-  "session.step.failed",
-  "session.text.ended",
-  "session.tool.input.started",
-  "session.tool.called",
-  "session.tool.success",
-  "session.tool.failed",
-  "session.retry.scheduled",
+  'session.created',
+  'session.moved',
+  'session.inbox.enqueued',
+  'session.inbox.delivered',
+  'session.execution.started',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'session.step.started',
+  'session.step.ended',
+  'session.step.failed',
+  'session.text.ended',
+  'session.tool.input.started',
+  'session.tool.called',
+  'session.tool.success',
+  'session.tool.failed',
+  'session.retry.scheduled',
 ] as const;
 
 type SessionState = {
@@ -108,18 +108,19 @@ const MAX_INBOX = 64;
 const MAX_SESSIONS = 512;
 
 type Data = Record<string, unknown>;
-const asData = (v: unknown): Data => (v && typeof v === "object" ? (v as Data) : {});
+const asData = (v: unknown): Data => (v && typeof v === 'object' ? (v as Data) : {});
 const keyOf = (event: HostEvent): string => (event.durable ? String(event.durable.seq) : event.id);
-const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const num = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
 function hostError(v: unknown): HostError {
   const e = asData(v);
-  return { type: str(e.type) ?? "Error", message: str(e.message) ?? "", status: num(e.status) };
+  return { type: str(e.type) ?? 'Error', message: str(e.message) ?? '', status: num(e.status) };
 }
 
 function tokens(v: unknown): TokenUsage | undefined {
-  if (!v || typeof v !== "object") return undefined;
+  if (!v || typeof v !== 'object') return undefined;
   const t = asData(v);
   const cache = asData(t.cache);
   return {
@@ -134,10 +135,10 @@ function textOf(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const parts = content.map((item) => {
     const c = asData(item);
-    if (c.type === "text") return str(c.text) ?? "";
-    return `[file: ${str(c.name) ?? str(c.mime) ?? "attachment"}]`;
+    if (c.type === 'text') return str(c.text) ?? '';
+    return `[file: ${str(c.name) ?? str(c.mime) ?? 'attachment'}]`;
   });
-  return parts.join("\n");
+  return parts.join('\n');
 }
 
 /**
@@ -180,7 +181,7 @@ export class TurnAssembler {
     const at = event.created;
 
     switch (event.type) {
-      case "session.inbox.enqueued": {
+      case 'session.inbox.enqueued': {
         const inboxID = str(data.inboxID);
         const payload = asData(asData(data.item).payload);
         const text = str(payload.text);
@@ -190,7 +191,7 @@ export class TurnAssembler {
         }
         return undefined;
       }
-      case "session.inbox.delivered": {
+      case 'session.inbox.delivered': {
         const inboxID = str(data.inboxID);
         const text = inboxID ? s.inbox.get(inboxID) : undefined;
         if (inboxID) s.inbox.delete(inboxID);
@@ -199,20 +200,25 @@ export class TurnAssembler {
         if (text !== undefined) turn?.prompts.push(text);
         return undefined;
       }
-      case "session.execution.started": {
+      case 'session.execution.started': {
         this.open(s, sessionID, keyOf(event), at);
         return undefined;
       }
-      case "session.execution.succeeded":
-        return this.close(s, turn, { kind: "succeeded", at });
-      case "session.execution.failed":
-        return this.close(s, turn, { kind: "failed", at, error: hostError(data.error) });
-      case "session.execution.interrupted":
-        return this.close(s, turn, { kind: "interrupted", at, reason: str(data.reason) ?? "unknown", synthesized: false });
+      case 'session.execution.succeeded':
+        return this.close(s, turn, { kind: 'succeeded', at });
+      case 'session.execution.failed':
+        return this.close(s, turn, { kind: 'failed', at, error: hostError(data.error) });
+      case 'session.execution.interrupted':
+        return this.close(s, turn, {
+          kind: 'interrupted',
+          at,
+          reason: str(data.reason) ?? 'unknown',
+          synthesized: false,
+        });
     }
 
-    if (event.type === "session.moved") s.notResumed = true;
-    if (!turn && joinRunning && !s.notResumed && event.type === "session.step.started") {
+    if (event.type === 'session.moved') s.notResumed = true;
+    if (!turn && joinRunning && !s.notResumed && event.type === 'session.step.started') {
       turn = this.open(s, sessionID, keyOf(event), num(data.started) ?? at);
       turn.resumed = true;
     }
@@ -221,10 +227,16 @@ export class TurnAssembler {
     const toolKey = stepId && str(data.id) ? `${stepId}:${str(data.id)}` : undefined;
 
     switch (event.type) {
-      case "session.step.started": {
+      case 'session.step.started': {
         if (!stepId) return undefined;
         const model = asData(data.model);
-        const ref = str(model.id) ? { id: str(model.id)!, providerID: str(model.providerID) ?? "", variant: str(model.variant) } : undefined;
+        const ref = str(model.id)
+          ? {
+              id: str(model.id)!,
+              providerID: str(model.providerID) ?? '',
+              variant: str(model.variant),
+            }
+          : undefined;
         const known = turn.steps.get(stepId);
         if (known) {
           // A retry before any output starts the same step again: it keeps its first start and
@@ -232,7 +244,13 @@ export class TurnAssembler {
           known.model = ref ?? known.model;
           known.agent = str(data.agent) ?? known.agent;
           if (known.error) {
-            Object.assign(known, { endedAt: undefined, tokens: undefined, finish: undefined, rawFinish: undefined, error: undefined });
+            Object.assign(known, {
+              endedAt: undefined,
+              tokens: undefined,
+              finish: undefined,
+              rawFinish: undefined,
+              error: undefined,
+            });
           }
           return undefined;
         }
@@ -249,29 +267,29 @@ export class TurnAssembler {
         });
         return undefined;
       }
-      case "session.step.ended":
-      case "session.step.failed": {
+      case 'session.step.ended':
+      case 'session.step.failed': {
         const step = stepId ? turn.steps.get(stepId) : undefined;
         if (!step) return undefined;
         step.endedAt = at;
         step.tokens = tokens(data.tokens);
         step.finish = str(data.finish);
         step.rawFinish = str(data.rawFinish);
-        if (event.type === "session.step.failed") step.error = hostError(data.error);
+        if (event.type === 'session.step.failed') step.error = hostError(data.error);
         return undefined;
       }
-      case "session.retry.scheduled": {
+      case 'session.retry.scheduled': {
         const step = stepId ? turn.steps.get(stepId) : undefined;
         if (step) step.retries += 1;
         return undefined;
       }
-      case "session.text.ended": {
+      case 'session.text.ended': {
         const step = stepId ? turn.steps.get(stepId) : undefined;
         const text = str(data.text);
         if (step && text !== undefined) step.texts.set(num(data.ordinal) ?? step.texts.size, text);
         return undefined;
       }
-      case "session.tool.input.started": {
+      case 'session.tool.input.started': {
         const name = str(data.name);
         if (toolKey && name) {
           const known = turn.tools.get(toolKey);
@@ -280,24 +298,28 @@ export class TurnAssembler {
         }
         return undefined;
       }
-      case "session.tool.called": {
+      case 'session.tool.called': {
         if (!toolKey || !stepId) return undefined;
         const name = s.toolNames.get(toolKey);
         s.toolNames.delete(toolKey);
         turn.tools.set(toolKey, {
-          id: str(data.id)!, stepId, name, input: data.input, startedAt: at,
-          providerExecuted: typeof data.executed === "boolean" ? data.executed : undefined,
+          id: str(data.id)!,
+          stepId,
+          name,
+          input: data.input,
+          startedAt: at,
+          providerExecuted: typeof data.executed === 'boolean' ? data.executed : undefined,
         });
         return undefined;
       }
-      case "session.tool.success":
-      case "session.tool.failed": {
+      case 'session.tool.success':
+      case 'session.tool.failed': {
         const tool = toolKey ? turn.tools.get(toolKey) : undefined;
         if (!tool) return undefined;
         tool.endedAt = at;
         tool.output = textOf(data.content);
-        if (typeof data.executed === "boolean") tool.providerExecuted = data.executed;
-        if (event.type === "session.tool.failed") tool.error = hostError(data.error);
+        if (typeof data.executed === 'boolean') tool.providerExecuted = data.executed;
+        if (event.type === 'session.tool.failed') tool.error = hostError(data.error);
         return undefined;
       }
     }
@@ -351,9 +373,11 @@ export class TurnAssembler {
     for (const s of this.sessions.values()) {
       if (!s.open) continue;
       if (s.interim?.events !== s.events) s.interim = { events: s.events, at };
-      turns.push({ ...s.open, terminal: { kind: "interrupted", at: s.interim.at, reason: "shutdown", synthesized: true } });
+      turns.push({
+        ...s.open,
+        terminal: { kind: 'interrupted', at: s.interim.at, reason: 'shutdown', synthesized: true },
+      });
     }
     return turns;
   }
-
 }

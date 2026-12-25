@@ -1,10 +1,18 @@
-import { type Destination, type Env, ignoredRoutingOptions, readDestination, resolveSettings, type Settings, strictest } from "./config.js";
-import { Sender } from "./export.js";
-import type { Cleanup, HostContext, HostEvent, HostLocation } from "./host.js";
-import { traceIdFor } from "./ids.js";
-import { Logger } from "./log.js";
-import { buildSpans } from "./spans.js";
-import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from "./turns.js";
+import {
+  type Destination,
+  type Env,
+  ignoredRoutingOptions,
+  readDestination,
+  resolveSettings,
+  type Settings,
+  strictest,
+} from './config.js';
+import { Sender } from './export.js';
+import type { Cleanup, HostContext, HostEvent, HostLocation } from './host.js';
+import { traceIdFor } from './ids.js';
+import { Logger } from './log.js';
+import { buildSpans } from './spans.js';
+import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from './turns.js';
 
 /** How long the last cleanup may take. OpenCode waits for it, at exit and at a reload. */
 const CLEANUP_MS = 1_900;
@@ -28,10 +36,16 @@ const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
 
 type Instance = { context: HostContext; key: string };
-type TurnSettings = NonNullable<Turn["directories"]>;
-type Place = { key: string; instances: Set<Instance>; subscriber?: Instance; stop?: AbortController };
+type TurnSettings = NonNullable<Turn['directories']>;
+type Place = {
+  key: string;
+  instances: Set<Instance>;
+  subscriber?: Instance;
+  stop?: AbortController;
+};
 
-export const locationKey = (location: HostLocation): string => `${location.directory}\u0000${location.workspaceID ?? ""}`;
+export const locationKey = (location: HostLocation): string =>
+  `${location.directory}\u0000${location.workspaceID ?? ''}`;
 
 /** A Set that forgets its oldest entries past `max`. */
 class BoundedSet {
@@ -61,7 +75,7 @@ export class Capture {
   private readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   private readonly turns = new TurnAssembler();
   private live = 0;
-  private app: HostContext["app"] = { version: "unknown" };
+  private app: HostContext['app'] = { version: 'unknown' };
   /** When the last subscription closed. */
   private silentSince?: number;
   /**
@@ -101,11 +115,16 @@ export class Capture {
     this.app = context.app;
     const ignored = ignoredRoutingOptions(context.options ?? {});
     if (ignored.length > 0) {
-      this.log.warn("routing-options", `ignored plugin option(s) ${ignored.join(", ")}: the traceroot key and host are read only from the environment`);
+      this.log.warn(
+        'routing-options',
+        `ignored plugin option(s) ${ignored.join(', ')}: the traceroot key and host are read only from the environment`,
+      );
     }
     this.refresh(key);
     this.updateDebug();
-    this.log.debug(`plugin set up for ${context.location.directory} (${place.instances.size} live here, ${this.live} in this process)`);
+    this.log.debug(
+      `plugin set up for ${context.location.directory} (${place.instances.size} live here, ${this.live} in this process)`,
+    );
     let cleaned = false;
     return async () => {
       if (cleaned) return;
@@ -129,7 +148,8 @@ export class Capture {
       this.forgetUnheardTurns();
       for (const turn of this.turns.openTurnsEndedAt(this.now())) this.export(turn);
     }
-    if (this.live === 0 || endsTurns) await this.sender.flush(CLEANUP_MS - (performance.now() - started));
+    if (this.live === 0 || endsTurns)
+      await this.sender.flush(CLEANUP_MS - (performance.now() - started));
     if (!endsTurns) this.release(instance);
     this.updateDebug();
   }
@@ -165,8 +185,11 @@ export class Capture {
     if (!place) return;
     const settings = this.settingsFor(key);
     this.forgetUnheardTurns();
-    const listen = settings?.enabled === true
-      || this.turns.openTurns().some((turn) => turn.directories?.settings?.enabled && turn.directories.settled.has(key));
+    const listen =
+      settings?.enabled === true ||
+      this.turns
+        .openTurns()
+        .some((turn) => turn.directories?.settings?.enabled && turn.directories.settled.has(key));
     if (listen && !place.subscriber) this.subscribe(place);
     else if (!listen && place.subscriber) this.unsubscribe(place);
   }
@@ -188,18 +211,21 @@ export class Capture {
     place.stop = stop;
     this.silentSince = undefined;
     void (async () => {
-      let reason = "closed";
+      let reason = 'closed';
       try {
-        for await (const event of instance.context.event.subscribe({ types: SUBSCRIBED_TYPES, signal: stop.signal })) {
+        for await (const event of instance.context.event.subscribe({
+          types: SUBSCRIBED_TYPES,
+          signal: stop.signal,
+        })) {
           this.handle(event as HostEvent);
         }
       } catch (error) {
-        reason = error instanceof Error ? error.name : "unknown";
+        reason = error instanceof Error ? error.name : 'unknown';
       }
       if (stop.signal.aborted || place.stop !== stop) return;
       // OpenCode ended the stream on its own, for example with a stream error, while this directory
       // still captures. The pause keeps a stream that fails at once from spinning.
-      this.log.warn("subscribe", `event subscription ended (${reason}); subscribing again`);
+      this.log.warn('subscribe', `event subscription ended (${reason}); subscribing again`);
       this.subscriptionClosed(place);
       const timer = setTimeout(() => {
         if (this.places.get(place.key) === place) this.refresh(place.key);
@@ -225,29 +251,43 @@ export class Capture {
   handle(event: HostEvent): void {
     try {
       const { sessions } = this;
-      if (!event || typeof event.id !== "string" || !this.seen.add(event.id)) return;
+      if (!event || typeof event.id !== 'string' || !this.seen.add(event.id)) return;
       const data = event.data as { sessionID?: unknown; location?: HostLocation } | undefined;
       const sessionID = data?.sessionID;
       // A session runs in the directory its latest located event names: session.moved names the
       // new one in its data, session.created names it there too, and other events carry it on
       // the envelope. An inbox item can be enqueued from another session's run, with that run's
       // directory on the envelope, so it only places a session not seen before.
-      const location = event.type === "session.moved"
-        ? data?.location
-        : event.location ?? (event.type === "session.created" ? data?.location : undefined);
-      const ownRun = typeof sessionID === "string" && location?.directory !== undefined && event.type !== "session.inbox.enqueued";
-      if (typeof sessionID === "string" && location?.directory && (ownRun || !sessions.has(sessionID))) {
+      const location =
+        event.type === 'session.moved'
+          ? data?.location
+          : (event.location ?? (event.type === 'session.created' ? data?.location : undefined));
+      const ownRun =
+        typeof sessionID === 'string' &&
+        location?.directory !== undefined &&
+        event.type !== 'session.inbox.enqueued';
+      if (
+        typeof sessionID === 'string' &&
+        location?.directory &&
+        (ownRun || !sessions.has(sessionID))
+      ) {
         // Re-inserted, so the sessions seen most recently are forgotten last.
         sessions.delete(sessionID);
         if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
         sessions.set(sessionID, locationKey(location));
       }
-      const turn = this.turns.handle(event, location !== undefined && this.sinceStartup?.has(locationKey(location)));
-      const open = typeof sessionID === "string" ? this.turns.openTurn(sessionID) : undefined;
+      const turn = this.turns.handle(
+        event,
+        location !== undefined && this.sinceStartup?.has(locationKey(location)),
+      );
+      const open = typeof sessionID === 'string' ? this.turns.openTurn(sessionID) : undefined;
       if (ownRun && location && open) this.noteDirectory(open, locationKey(location));
       if (turn) this.complete(turn);
     } catch (error) {
-      this.log.warn("handle", `could not handle an OpenCode event (${error instanceof Error ? error.name : "unknown"})`);
+      this.log.warn(
+        'handle',
+        `could not handle an OpenCode event (${error instanceof Error ? error.name : 'unknown'})`,
+      );
     }
   }
 
@@ -298,11 +338,15 @@ export class Capture {
   private export(turn: Turn): void {
     const settings = this.settingsOf(turn);
     if (!settings) {
-      this.log.debug(`turn in session ${turn.sessionID} not captured: the plugin does not run in its directory`);
+      this.log.debug(
+        `turn in session ${turn.sessionID} not captured: the plugin does not run in its directory`,
+      );
       return;
     }
     if (!settings.enabled || !this.destination) {
-      this.log.debug(`turn in session ${turn.sessionID} not captured: tracing is off for its directory`);
+      this.log.debug(
+        `turn in session ${turn.sessionID} not captured: tracing is off for its directory`,
+      );
       return;
     }
     const spans = buildSpans(turn, { settings, hostVersion: this.app.version });

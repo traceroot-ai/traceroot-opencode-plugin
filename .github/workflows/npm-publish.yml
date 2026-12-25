@@ -34,6 +34,9 @@ jobs:
           fi
           echo "Version $PKG_VERSION matches tag $TAG"
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Build
         run: pnpm build
 
