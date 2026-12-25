@@ -116,6 +116,10 @@ describe("recorded OpenCode 1.19.6 sessions", () => {
     await open().play(fixture("prompt-while-running-and-shell-mode"));
     expect(turns).toHaveLength(1);
     expect(attr(turns[0]![0]!, "input")).toBe("[[shell=sleep 3]] D-FIRST\n\nD-TYPED [[say=x]]");
+    // Each model call shows the prompt it received: the typed one reached the second call.
+    const calls = turns[0]!.filter((s) => attr(s, "type") === "LLM");
+    expect(attr(calls[0]!, "input")).toBe("[[shell=sleep 3]] D-FIRST");
+    expect(JSON.parse(String(attr(calls[1]!, "input")))).toMatchObject({ prompt: "D-TYPED [[say=x]]" });
   });
 
   it("give a subagent its own trace in its own session", async () => {

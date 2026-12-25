@@ -25,6 +25,8 @@ export type Step = {
   texts: Map<number, string>;
   error?: HostError;
   retries: number;
+  /** Prompts delivered since the step before this one started: the new input this model call received. */
+  prompts: string[];
 };
 
 export type ToolCall = {
@@ -234,6 +236,8 @@ export class TurnAssembler {
           }
           return undefined;
         }
+        let given = 0;
+        for (const s of turn.steps.values()) given += s.prompts.length;
         turn.steps.set(stepId, {
           id: stepId,
           startedAt: num(data.started) ?? at,
@@ -241,6 +245,7 @@ export class TurnAssembler {
           agent: str(data.agent),
           texts: new Map(),
           retries: 0,
+          prompts: turn.prompts.slice(given),
         });
         return undefined;
       }

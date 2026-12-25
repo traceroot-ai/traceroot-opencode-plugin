@@ -43,11 +43,10 @@ export function flag(value: unknown): boolean | undefined {
 
 /**
  * Whether a switch is set to off. Someone who sets a value the plugin cannot read, such as
- * "disabled", wants something other than the default, so that counts as off too.
+ * "disabled" or an empty value, wants something other than the default, so that counts as off too.
  */
 function isOff(value: unknown): boolean {
-  if (value === undefined || (typeof value === "string" && value.trim() === "")) return false;
-  return flag(value) !== true;
+  return value !== undefined && flag(value) !== true;
 }
 
 function positiveInt(value: unknown): number | undefined {

@@ -134,12 +134,16 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
   let previousResults: Array<{ tool: string; output: string | undefined }> | undefined;
   let agent: string | undefined;
 
-  for (const [index, step] of steps.entries()) {
+  for (const step of steps) {
     agent ??= step.agent;
     const text = stepText(step);
     if (text) lastText = text;
     const stepSpanId = spanIdFor(`${turn.sessionID}:step:${step.id}`);
-    drafts.push(llmDraft(step, stepSpanId, rootId, index === 0 ? joinPrompts(turn.prompts) : previousResults, text));
+    // What this call received that the one before it did not: the tool results of the step
+    // before, and the prompts delivered since then.
+    const prompt = joinPrompts(step.prompts);
+    const input = previousResults && prompt !== undefined ? { tool_results: previousResults, prompt } : previousResults ?? prompt;
+    drafts.push(llmDraft(step, stepSpanId, rootId, input, text));
 
     const tools = (toolsByStep.get(step.id) ?? []).sort((a, b) => a.startedAt - b.startedAt);
     for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));

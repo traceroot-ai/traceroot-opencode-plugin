@@ -35,17 +35,18 @@ describe("resolveSettings", () => {
     expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "true", TRACEROOT_OPENCODE_CAPTURE_CONTENT: "false" }, [{}], true).captureContent).toBe(false);
   });
 
-  it("takes a switch value it cannot read for off, and an empty one for not set", () => {
+  it("takes a switch value it cannot read for off, an empty one too", () => {
     const on = { TRACE_TO_TRACEROOT: "true" };
-    for (const value of ["disabled", "flase", 0, null, {}]) {
+    for (const value of ["disabled", "flase", 0, null, {}, "", " "]) {
       expect(resolveSettings(on, [{ captureContent: value }], true).captureContent).toBe(false);
       expect(resolveSettings(on, [{ enabled: value }], true).enabled).toBe(false);
     }
     expect(resolveSettings({ TRACEROOT_CAPTURE_CONTENT: "disabled" }, [{}], true).captureContent).toBe(false);
     expect(resolveSettings({ TRACEROOT_OPENCODE_CAPTURE_CONTENT: "never" }, [{}], true).captureContent).toBe(false);
     expect(resolveSettings({ TRACE_TO_TRACEROOT: "disabled" }, [{ enabled: true }], true).enabled).toBe(false);
-    const empty = resolveSettings({ ...on, TRACEROOT_CAPTURE_CONTENT: " " }, [{ captureContent: "", enabled: "" }], true);
-    expect(empty).toMatchObject({ enabled: true, captureContent: true });
+    expect(resolveSettings({ ...on, TRACEROOT_CAPTURE_CONTENT: "" }, [{}], true).captureContent).toBe(false);
+    expect(resolveSettings({ ...on, TRACEROOT_OPENCODE_CAPTURE_CONTENT: " " }, [{}], true).captureContent).toBe(false);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: "" }, [{ enabled: true }], true).enabled).toBe(false);
   });
 
   it("takes the smallest valid character limit", () => {

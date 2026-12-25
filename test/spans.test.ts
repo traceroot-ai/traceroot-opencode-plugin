@@ -92,6 +92,25 @@ describe("buildSpans", () => {
     expect(byType(quiet, "TOOL")[0]!.attributes["gen_ai.tool.name"]).toBe("read");
   });
 
+  it("shows a prompt sent during the turn on the model call that received it", () => {
+    const r = new Events("ses_steer");
+    const t = turnOf([
+      r.enqueued("msg_1", "first"), r.started(), r.delivered("msg_1"),
+      r.stepStarted("a1"), r.toolInput("a1", "call_1", "bash"), r.toolCalled("a1", "call_1", { command: "sleep 9" }),
+      r.enqueued("msg_2", "check the tests too"), r.toolSuccess("a1", "call_1", "done"), r.stepEnded("a1"),
+      r.delivered("msg_2"), r.stepStarted("a2"), r.text("a2", "Looking."), r.stepEnded("a2"),
+      r.enqueued("msg_3", "and the docs"), r.delivered("msg_3"), r.stepStarted("a3"), r.text("a3", "Done."), r.stepEnded("a3"),
+      r.succeeded(),
+    ]);
+    const s = buildSpans(t, { settings: on, hostVersion: "2.5.0" });
+    const [a1, a2, a3] = byType(s, "LLM");
+    expect(a1!.attributes["traceroot.span.input"]).toBe("first");
+    expect(JSON.parse(String(a2!.attributes["traceroot.span.input"])))
+      .toEqual({ tool_results: [{ tool: "bash", output: "done" }], prompt: "check the tests too" });
+    expect(a3!.attributes["traceroot.span.input"]).toBe("and the docs");
+    expect(s[0]!.attributes["traceroot.span.input"]).toBe("first\n\ncheck the tests too\n\nand the docs");
+  });
+
   it("says whether the model provider ran a tool", () => {
     expect(meta(byType(spans, "TOOL")[0]!)).toEqual({ provider_executed: true });
   });
