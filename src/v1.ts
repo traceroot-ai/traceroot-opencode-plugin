@@ -36,6 +36,8 @@ type Call = {
   ended?: string;
   texts: Map<string, number>;
   tools: Map<string, 'called' | 'ended'>;
+  /** Prompts that came after OpenCode sent this call's request, by part id. The call after it receives them. */
+  later?: Map<string, string>;
 };
 
 /** From "busy" until the session is idle for good. */
@@ -219,6 +221,7 @@ export class V1Translator {
     const completing = call && !call.ended && run.error && (call.opened || !this.isCommand(call));
     if (completing && !run.idle) {
       // A prompt that comes from now on is for the next turn.
+      this.release(s, call, emit);
       if (s.waiting.size > 0) this.publish(s, emit);
       run.idle = true;
     } else this.end(s, emit);
@@ -233,6 +236,7 @@ export class V1Translator {
     const run = s.run!;
     const { last } = run;
     const at = this.now();
+    if (last) this.release(s, last, emit);
     if (s.waiting.size > 0 && !last?.shell && !run.idle) this.publish(s, emit);
     let error = last?.info.error;
     // At closing, an error is the call's own only if OpenCode reported the session idle after it.
@@ -268,9 +272,25 @@ export class V1Translator {
           ? str(part.text)
           : undefined;
     if (!id || text === undefined) return;
+    // OpenCode sent this call's request before the prompt came, but its step opens only when the
+    // model starts answering. The prompt waits for that step, so that it goes to the next call.
+    const call = s.run?.last;
+    if (call && !call.opened && !call.ended && !s.run!.idle) {
+      (call.later ??= new Map()).set(id, text);
+      return;
+    }
     if (s.run?.published && !s.run.idle) return this.deliver(s.run, id, text, emit);
     s.waiting.set(id, text);
     if (s.waiting.size > MAX_USERS) s.waiting.delete(s.waiting.keys().next().value as string);
+  }
+
+  /** Passes on the prompts that waited for a call's step, or keeps them for the next turn. */
+  private release(s: Session, call: Call, emit: Emit): void {
+    const { run } = s;
+    for (const [id, text] of call.later ?? [])
+      if (run?.published && !run.idle) this.deliver(run, id, text, emit);
+      else s.waiting.set(id, text);
+    call.later = undefined;
   }
 
   private assistant(s: Session, info: Data, emit: Emit): void {
@@ -304,7 +324,7 @@ export class V1Translator {
     if (!call.ended) s.run!.error = undefined;
     call.ended = ended;
     // Without a step it was no model call, unless the call failed at once.
-    if (!call.opened && (!error || this.isCommand(call))) return;
+    if (!call.opened && (!error || this.isCommand(call))) return this.release(s, call, emit);
     this.open(s, call, emit);
     const t = asData(info.tokens);
     const cache = asData(t.cache);
@@ -335,6 +355,7 @@ export class V1Translator {
         variant: str(info.variant),
       },
     });
+    this.release(s, call, emit);
   }
 
   private part(s: Session, part: Data, emit: Emit): void {

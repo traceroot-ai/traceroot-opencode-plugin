@@ -148,6 +148,32 @@ describe('buildSpans', () => {
     );
   });
 
+  it("shows a failed tool's error in the input of the call after it", () => {
+    const e = new Events('ses_fe');
+    const t = turnOf([
+      e.started(),
+      e.stepStarted('m1'),
+      e.toolInput('m1', 'c1', 'read'),
+      e.toolCalled('m1', 'c1', { filePath: 'missing.txt' }),
+      e.toolFailed('m1', 'c1', 'File not found: missing.txt'),
+      e.toolInput('m1', 'c2', 'bash'),
+      e.toolCalled('m1', 'c2', { command: 'ls' }),
+      e.toolSuccess('m1', 'c2', 'a.txt'),
+      e.stepEnded('m1'),
+      e.stepStarted('m2'),
+      e.text('m2', 'It is missing.'),
+      e.stepEnded('m2'),
+      e.succeeded(),
+    ]);
+    const [, m2] = byType(buildSpans(t, { settings: on, hostVersion: '2.5.0' }), 'LLM');
+    expect(JSON.parse(String(m2!.attributes['traceroot.span.input']))).toEqual([
+      { tool: 'read', error: 'File not found: missing.txt' },
+      { tool: 'bash', output: 'a.txt' },
+    ]);
+    const [, hidden] = byType(buildSpans(t, { settings: off, hostVersion: '2.5.0' }), 'LLM');
+    expect(hidden!.attributes['traceroot.span.input']).toBeUndefined();
+  });
+
   it('says whether the model provider ran a tool', () => {
     expect(meta(byType(spans, 'TOOL')[0]!)).toEqual({ provider_executed: true });
   });

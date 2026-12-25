@@ -19,7 +19,7 @@ Token usage is taken from each model call once. OpenCode reports it once the cal
 
 A failed tool call is marked as an error. The turn itself is marked by how OpenCode ended it: a turn that recovered from a tool error and succeeded is not an error. A model call or tool call still running when the turn ended, for example because OpenCode stopped, is marked as an error that says it did not finish. OpenCode 1 reports a command you stop as completed, with the output "User aborted the command", so that tool call shows as finished without an error.
 
-Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images, attached files (except text files attached with `opencode run --file` in OpenCode 2, which OpenCode puts into the prompt), shell-mode commands, the git repository and commit, and a user id.
+Not captured yet: subagent sessions as children of their parent turn (each shows as its own session), reasoning text, images, attached files (except text files attached with `opencode run --file` in OpenCode 2, which OpenCode puts into the prompt), shell-mode commands (except in OpenCode 2 when you send a prompt after one: OpenCode puts the command and its output at the start of that prompt), the git repository and commit, and a user id.
 
 ---
 
@@ -102,7 +102,7 @@ If nothing shows up in traceroot, check that `TRACE_TO_TRACEROOT=true` and an AP
 
 | Plugin option    | Environment variable                                              | Default                    | Notes                                                                                         |
 | ---------------- | ----------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------- |
-| `enabled`        | `TRACE_TO_TRACEROOT`                                              | off                        | Turn tracing on (an API key must also be set).                                                |
+| `enabled`        | `TRACE_TO_TRACEROOT`                                              | off                        | Turn tracing on (an API key must also be set). The option can only turn it off.               |
 | (not allowed)    | `TRACEROOT_OPENCODE_API_KEY`, then `TRACEROOT_API_KEY`            | none                       | API key.                                                                                      |
 | (not allowed)    | `TRACEROOT_OPENCODE_HOST_URL`, then `TRACEROOT_HOST_URL`          | `https://app.traceroot.ai` | traceroot base URL.                                                                           |
 | `captureContent` | `TRACEROOT_OPENCODE_CAPTURE_CONTENT`, `TRACEROOT_CAPTURE_CONTENT` | on                         | Capture prompts, outputs, tool input and output, and error messages. See [Privacy](#privacy). |

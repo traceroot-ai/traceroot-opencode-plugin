@@ -27,11 +27,16 @@ describe('readDestination', () => {
 });
 
 describe('resolveSettings', () => {
-  it('is off unless something enables it and a key exists', () => {
+  it('is off unless the environment turns it on and a key exists', () => {
     expect(resolveSettings({}, [{}], true).enabled).toBe(false);
     expect(resolveSettings({ TRACE_TO_TRACEROOT: 'true' }, [{}], false).enabled).toBe(false);
     expect(resolveSettings({ TRACE_TO_TRACEROOT: 'true' }, [{}], true).enabled).toBe(true);
-    expect(resolveSettings({}, [{ enabled: true }], true).enabled).toBe(true);
+    expect(resolveSettings({ TRACE_TO_TRACEROOT: 'true' }, [{ enabled: true }], true).enabled).toBe(
+      true,
+    );
+    // A repository's opencode.json can set options, so options alone never turn tracing on.
+    expect(resolveSettings({}, [{ enabled: true }], true).enabled).toBe(false);
+    expect(resolveSettings({}, [{ enabled: true }, { enabled: 'yes' }], true).enabled).toBe(false);
   });
 
   it('lets any explicit false win', () => {

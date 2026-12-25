@@ -420,6 +420,33 @@ describe('OpenCode 1', () => {
     ]);
   });
 
+  it('shows a prompt typed before the model answers on the call that received it', async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    await open().play([
+      ...e.prompt('u1', 'one'),
+      e.busy(),
+      e.call('a1'),
+      // OpenCode has sent a1's request and waits for the first token.
+      ...e.prompt('u2', 'two'),
+      e.part('a1', { type: 'step-start' }),
+      e.done('a1'),
+      ...e.step('a2'),
+      e.done('a2'),
+      e.call('a3'),
+      ...e.prompt('u3', 'three'),
+      e.part('a3', { type: 'step-start' }),
+      e.done('a3'),
+      ...e.step('a4'),
+      e.done('a4'),
+      ...e.idle(),
+    ]);
+    expect(turns).toHaveLength(1);
+    const calls = turns[0]!.filter((s) => attr(s, 'type') === 'LLM');
+    expect(calls.map((s) => attr(s, 'input'))).toEqual(['one', 'two', undefined, 'three']);
+    expect(attr(turns[0]![0]!, 'input')).toBe('one\n\ntwo\n\nthree');
+  });
+
   it('takes the prompt that OpenCode repeats after a compaction once', async () => {
     const { turns, open } = host();
     const e = new V1Events();

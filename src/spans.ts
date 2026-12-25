@@ -154,7 +154,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
 
   const drafts: Draft[] = [];
   let lastText: string | undefined;
-  let previousResults: Array<{ tool: string; output: string | undefined }> | undefined;
+  let previousResults: Array<{ tool: string; output?: string; error?: string }> | undefined;
   let agent: string | undefined;
 
   for (const step of steps) {
@@ -175,7 +175,11 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));
     previousResults =
       tools.length > 0
-        ? tools.map((t) => ({ tool: t.name ?? 'unknown', output: t.output }))
+        ? tools.map((t) => ({
+            tool: t.name ?? 'unknown',
+            // A failed tool gives the model its error message instead of an output.
+            ...(t.error ? { error: t.error.message || t.error.type } : { output: t.output }),
+          }))
         : undefined;
   }
   // OpenCode 1 runs a command's subagent without a model call that asks for it.
