@@ -1,0 +1,58 @@
+{
+  "name": "@traceroot-ai/opencode-plugin",
+  "version": "0.1.0",
+  "description": "Trace OpenCode sessions to traceroot",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/traceroot-ai/traceroot-opencode-plugin.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "traceroot",
+    "tracing",
+    "opentelemetry"
+  ],
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint src test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@opentelemetry/api": ">=1.9.0 <1.10.0",
+    "@opentelemetry/otlp-transformer": "0.223.2",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-trace-base": "2.12.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "@opencode-ai/plugin": "1.19.6",
+    "@opencode/plugin": "2.5.0",
+    "@types/node": "^22.10.0",
+    "eslint": "^9.0.0",
+    "prettier": "^3.8.1",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.14.0"
+}
