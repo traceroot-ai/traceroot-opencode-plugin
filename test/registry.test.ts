@@ -707,6 +707,49 @@ describe('Capture', () => {
       }
     });
 
+    for (const order of ['old instance cleaned up first', 'new instance set up first'] as const) {
+      it(`keeps the settings the plugin first had in the new directory through a reload there (${order})`, async () => {
+        // The plugin is set up after the move with content or tracing off, then reloaded with
+        // default options before the session's next event.
+        const targets: Array<Record<string, unknown>> = [
+          { captureContent: false },
+          { enabled: false },
+        ];
+        for (const target of targets) {
+          const sender = new RecordingSender();
+          const capture = new Capture(env, new Logger(() => {}), sender);
+          capture.register(fakeContext('/a', { captureContent: true }).context);
+          const e = new Events('ses_late_reload', '/a');
+          for (const ev of [
+            e.created(),
+            e.enqueued('m', 'SENTINEL-PROMPT'),
+            e.started(),
+            e.delivered('m'),
+            e.moved('/w'),
+          ])
+            capture.handle(ev);
+          const clean = capture.register(fakeContext('/w', target).context);
+          if (order === 'old instance cleaned up first') {
+            await clean();
+            capture.register(fakeContext('/w').context);
+          } else {
+            capture.register(fakeContext('/w').context);
+            await clean();
+          }
+          for (const ev of [
+            e.stepStarted('s'),
+            e.text('s', 'SENTINEL-TEXT'),
+            e.stepEnded('s'),
+            e.succeeded(),
+          ])
+            capture.handle(ev);
+          const sent = sender.sent.map((s) => contentOf(s.spans));
+          expect(sent).toHaveLength(target.enabled === false ? 0 : 1);
+          expect(sent.join()).not.toMatch(/SENTINEL/);
+        }
+      });
+    }
+
     it('is not sent when it started where the plugin does not run', () => {
       const sender = new RecordingSender();
       const capture = new Capture(env, new Logger(() => {}), sender);

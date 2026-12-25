@@ -120,6 +120,10 @@ export class Capture {
         `ignored plugin option(s) ${ignored.join(', ')}: the traceroot key and host are read only from the environment`,
       );
     }
+    // A running turn that moved here before the plugin ran here reads this directory's settings
+    // now, so that a reload before the turn's next event cannot replace them.
+    for (const turn of this.turns.openTurns())
+      if (turn.directories?.pending.has(key)) this.settle(turn.directories, key);
     this.refresh(key);
     this.updateDebug();
     this.log.debug(
