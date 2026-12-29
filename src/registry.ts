@@ -1,4 +1,5 @@
 import {
+  configuredHostRefusal,
   type Destination,
   type Env,
   ignoredRoutingOptions,
@@ -93,6 +94,10 @@ export class Capture {
     private readonly uptime: () => number = () => process.uptime(),
   ) {
     this.destination = readDestination(env);
+    if (this.destination === undefined) {
+      const refusal = configuredHostRefusal(env);
+      if (refusal !== undefined) this.log.warn('host-url', `tracing disabled: ${refusal}`);
+    }
   }
 
   /**
