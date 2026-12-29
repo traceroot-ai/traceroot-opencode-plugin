@@ -28,8 +28,15 @@ const hrTime = (ms: number): HrTime => [Math.floor(ms / 1000), Math.round((ms % 
 /** Cuts `text` to `max` characters, never inside a surrogate pair, and reports whether it did. */
 function cut(text: string, max: number): [string, boolean] {
   if (text.length <= max) return [text, false];
-  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
-  return [`${text.slice(0, end)}…[truncated ${text.length - end} chars]`, true];
+  const safeEnd = (n: number) => (/[\uD800-\uDBFF]/.test(text.charAt(n - 1)) ? n - 1 : n);
+  let end = safeEnd(max);
+  // Making room for the marker can add a digit to the omitted count.
+  for (;;) {
+    const marker = `…[truncated ${text.length - end} chars]`;
+    if (marker.length > max) return [text.slice(0, safeEnd(max)), true];
+    if (end + marker.length <= max) return [text.slice(0, end) + marker, true];
+    end = safeEnd(max - marker.length);
+  }
 }
 
 const asText = (value: unknown): string =>
