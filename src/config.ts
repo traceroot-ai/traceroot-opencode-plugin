@@ -55,12 +55,54 @@ function positiveInt(value: unknown): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
+// Plain http to one of these hosts never leaves the machine, so it stays
+// allowed for local development.
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+/**
+ * Refusal reason for a host URL that must not be used, or undefined when it
+ * may. The key is sent to this host as a Bearer token, so plain http to a
+ * non-loopback host would put it (and all trace payloads) on the wire in
+ * cleartext. That is refused, matching the sibling traceroot integrations:
+ * the pi extension (PR #29) and the CLI (PR #390) refuse the same
+ * configuration. https on any host, and http to a loopback host (localhost,
+ * 127.0.0.1, ::1), stay allowed.
+ */
+export function hostUrlRefusal(hostUrl: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(hostUrl);
+  } catch {
+    return undefined;
+  }
+  const hostname = url.hostname.replace(/^\[(.*)\]$/, '$1');
+  if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(hostname)) {
+    return (
+      `host URL ${hostUrl} uses plain http with a non-loopback host; the API key and trace ` +
+      'payloads would be sent in cleartext. Use an https URL, or a loopback http host ' +
+      '(localhost, 127.0.0.1, ::1)'
+    );
+  }
+  return undefined;
+}
+
+/** The refusal reason for the host URL `env` configures, if it is refused. */
+export function configuredHostRefusal(env: Env): string | undefined {
+  const hostUrl = (
+    envValue(env, 'TRACEROOT_OPENCODE_HOST_URL', 'TRACEROOT_HOST_URL') ?? DEFAULT_HOST_URL
+  ).replace(/\/+$/, '');
+  return hostUrlRefusal(hostUrl);
+}
+
 export function readDestination(env: Env): Destination | undefined {
   const apiKey = envValue(env, 'TRACEROOT_OPENCODE_API_KEY', 'TRACEROOT_API_KEY');
   if (!apiKey) return undefined;
   const hostUrl = (
     envValue(env, 'TRACEROOT_OPENCODE_HOST_URL', 'TRACEROOT_HOST_URL') ?? DEFAULT_HOST_URL
   ).replace(/\/+$/, '');
+  // A refused host means no destination at all: Capture then has nowhere to
+  // send, so tracing stays off instead of sending the key in cleartext.
+  if (hostUrlRefusal(hostUrl) !== undefined) return undefined;
   return { hostUrl, apiKey };
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  configuredHostRefusal,
   DEFAULT_HOST_URL,
   flag,
   ignoredRoutingOptions,
@@ -19,10 +20,41 @@ describe('readDestination', () => {
       readDestination({
         TRACEROOT_API_KEY: 'general',
         TRACEROOT_OPENCODE_API_KEY: 'specific',
-        TRACEROOT_HOST_URL: 'http://a',
-        TRACEROOT_OPENCODE_HOST_URL: 'http://b/',
+        TRACEROOT_HOST_URL: 'https://a',
+        TRACEROOT_OPENCODE_HOST_URL: 'https://b/',
       }),
-    ).toEqual({ apiKey: 'specific', hostUrl: 'http://b' });
+    ).toEqual({ apiKey: 'specific', hostUrl: 'https://b' });
+  });
+
+  it('refuses a non-loopback http host: no destination, so nothing is sent', () => {
+    for (const hostUrl of [
+      'http://example.com',
+      'http://collector.example.com:8000',
+      'http://192.168.1.10:8000',
+      'http://[2001:db8::1]:8000',
+    ]) {
+      expect(
+        readDestination({ TRACEROOT_API_KEY: 'k', TRACEROOT_HOST_URL: hostUrl }),
+      ).toBeUndefined();
+      expect(configuredHostRefusal({ TRACEROOT_HOST_URL: hostUrl })).toContain(
+        'plain http with a non-loopback host',
+      );
+    }
+  });
+
+  it('accepts https on any host and http on loopback hosts', () => {
+    for (const hostUrl of [
+      'https://collector.example.com:8000',
+      'http://localhost:8000',
+      'http://127.0.0.1:8000',
+      'http://[::1]:8000',
+    ]) {
+      expect(readDestination({ TRACEROOT_API_KEY: 'k', TRACEROOT_HOST_URL: hostUrl })).toEqual({
+        apiKey: 'k',
+        hostUrl,
+      });
+      expect(configuredHostRefusal({ TRACEROOT_HOST_URL: hostUrl })).toBeUndefined();
+    }
   });
 });
 

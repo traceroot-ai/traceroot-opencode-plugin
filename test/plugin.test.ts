@@ -51,7 +51,7 @@ describe('plugin entry', () => {
       ...saved,
       TRACEROOT_ENABLED: 'true',
       TRACEROOT_API_KEY: 'k',
-      TRACEROOT_HOST_URL: 'http://traceroot.test',
+      TRACEROOT_HOST_URL: 'https://traceroot.test',
     };
   });
   afterEach(() => {
