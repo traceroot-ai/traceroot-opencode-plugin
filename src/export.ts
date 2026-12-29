@@ -64,6 +64,12 @@ type Outcome = 'accepted' | 'retry' | 'rejected';
 
 const isRetryable = (status: number): boolean => status === 408 || status === 429 || status >= 500;
 
+function partialDelivery(job: Job): string | undefined {
+  const accepted = job.batches.filter((batch) => batch.accepted).length;
+  if (accepted === 0) return undefined;
+  return `was partly stored (${accepted} of ${job.batches.length} requests); the rest was dropped`;
+}
+
 /**
  * Sends turns to TraceRoot, one request at a time. A turn counts as delivered only
  * when every one of its requests got a 2xx. Retryable failures are retried a bounded
@@ -203,9 +209,12 @@ export class Sender {
       return true;
     }
     if (delay === undefined) {
+      const partial = partialDelivery(job);
       this.log.warn(
         'give-up',
-        `trace ${job.traceId} not delivered after ${job.attempts} attempts; it was dropped`,
+        partial
+          ? `trace ${job.traceId} ${partial} after ${job.attempts} attempts`
+          : `trace ${job.traceId} not delivered after ${job.attempts} attempts; it was dropped`,
       );
       return false;
     }
@@ -251,16 +260,19 @@ export class Sender {
         );
         return 'retry';
       }
+      const partial = partialDelivery(job);
       if (status >= 300 && status < 400) {
         this.log.warn(
           'redirect',
-          `traceroot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the traceroot API address, for example its https:// address. Trace ${job.traceId} was dropped`,
+          `traceroot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the traceroot API address, for example its https:// address. Trace ${job.traceId} ${partial ?? 'was dropped'}`,
         );
         return 'rejected';
       }
       this.log.warn(
         `http:${status}`,
-        `traceroot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`,
+        partial
+          ? `trace ${job.traceId} ${partial} (HTTP ${status})`
+          : `traceroot rejected trace ${job.traceId} with HTTP ${status}; it was dropped`,
       );
       return 'rejected';
     }

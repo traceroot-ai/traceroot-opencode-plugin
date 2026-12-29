@@ -68,8 +68,36 @@ describe('Sender', () => {
     sender.enqueue(destination, 't1', spansFor('s1'));
     await settle();
     expect(n).toBe(1);
-    expect(lines.join('\n')).toContain('HTTP 401');
+    expect(lines).toEqual([
+      '[traceroot] traceroot rejected trace t1 with HTTP 401; it was dropped',
+    ]);
   });
+
+  it.each([
+    [400, 2, 'HTTP 400'],
+    [301, 2, 'redirect (HTTP 301)'],
+    [503, 4, 'after 3 attempts'],
+  ] as const)(
+    'reports a partial trace when the second request returns %i',
+    async (status, calls, reason) => {
+      let n = 0;
+      const { log, lines } = logger();
+      const sender = new Sender(log, async () => (++n === 1 ? 200 : status), {
+        ...fast,
+        maxSpansPerRequest: 2,
+        retryDelaysMs: [0, 0],
+      });
+      sender.enqueue(destination, 't1', spansFor('s1'));
+      await settle();
+      expect(n).toBe(calls);
+      expect(sender.pending).toBe(0);
+      expect(lines.at(-1)).toContain(
+        't1 was partly stored (1 of 2 requests); the rest was dropped',
+      );
+      expect(lines.at(-1)).toContain(reason);
+      expect(lines.join('\n')).not.toContain('secret-key');
+    },
+  );
 
   it('re-sends only requests that were not accepted', async () => {
     const seen: number[] = [];
