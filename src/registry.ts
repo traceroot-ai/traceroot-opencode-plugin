@@ -1,11 +1,15 @@
 import {
+  DEFAULT_MAX_CHARS,
   type Destination,
   type Env,
   ignoredRoutingOptions,
+  isUnreadableLimit,
+  lacksApiKey,
   readDestination,
   resolveSettings,
   type Settings,
   strictest,
+  unknownOptions,
 } from './config.js';
 import { Sender } from './export.js';
 import type { Cleanup, HostContext, HostEvent, HostLocation } from './host.js';
@@ -34,6 +38,11 @@ const STARTUP_S = 60;
 
 const MAX_SEEN_EVENTS = 4_096;
 const MAX_SESSIONS = 4_096;
+
+const UNREADABLE_LIMIT = `not a positive whole number, so the default of ${DEFAULT_MAX_CHARS} applies unless another limit is set`;
+
+/** An option name that is safe to log. An API key has digits, so one pasted as a name does not match. */
+const PLAIN_NAME = /^[a-z_-]{1,40}$/i;
 
 type Instance = { context: HostContext; key: string };
 type TurnSettings = NonNullable<Turn['directories']>;
@@ -120,6 +129,7 @@ export class Capture {
         `ignored plugin option(s) ${ignored.join(', ')}: the traceroot key and host are read only from the environment`,
       );
     }
+    this.warnAboutSettings(context);
     // A running turn that moved here before the plugin ran here reads this directory's settings
     // now, so that a reload before the turn's next event cannot replace them.
     for (const turn of this.turns.openTurns())
@@ -135,6 +145,31 @@ export class Capture {
       cleaned = true;
       await this.unregister(instance);
     };
+  }
+
+  /** Names the settings that have no effect, never their values. */
+  private warnAboutSettings(context: HostContext): void {
+    const { env, log } = this;
+    const { directory } = context.location;
+    const options = context.options ?? {};
+    if (lacksApiKey(env))
+      log.warnOnce(
+        'TRACEROOT_ENABLED is on but no API key is set, so tracing stays off: set TRACEROOT_API_KEY',
+      );
+    // Blank counts as unset, as for the other variables that hold a value rather than a switch.
+    if (isUnreadableLimit(env.TRACEROOT_OPENCODE_MAX_CHARS?.trim() || undefined))
+      log.warnOnce(`ignored TRACEROOT_OPENCODE_MAX_CHARS: ${UNREADABLE_LIMIT}`);
+    if (isUnreadableLimit(options.maxChars))
+      log.warnOnce(`ignored plugin option "maxChars" for ${directory}: ${UNREADABLE_LIMIT}`);
+    const unknown = unknownOptions(options);
+    if (unknown.length === 0) return;
+    const shown = unknown.filter(({ name }) => PLAIN_NAME.test(name));
+    const names = shown.map(
+      ({ name, suggestion }) => `"${name}"${suggestion ? ` (did you mean "${suggestion}"?)` : ''}`,
+    );
+    const hidden = unknown.length - shown.length;
+    if (hidden > 0) names.push(`${hidden} not shown because the name could hold a key`);
+    log.warnOnce(`ignored unknown plugin option(s) for ${directory}: ${names.join(', ')}`);
   }
 
   /**

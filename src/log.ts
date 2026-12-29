@@ -9,6 +9,7 @@ const WARN_INTERVAL_MS = 60_000;
 export class Logger {
   debugEnabled = false;
   private readonly lastWarn = new Map<string, number>();
+  private readonly warnedOnce = new Set<string>();
 
   constructor(
     private readonly write: (line: string, level: 'info' | 'warn') => void = (line) =>
@@ -19,6 +20,13 @@ export class Logger {
     const last = this.lastWarn.get(kind);
     if (last !== undefined && now - last < WARN_INTERVAL_MS) return;
     this.lastWarn.set(kind, now);
+    this.write(`${PREFIX} ${message}`, 'warn');
+  }
+
+  /** For a setting that stays wrong until someone changes it: each message is logged one time only. */
+  warnOnce(message: string): void {
+    if (this.warnedOnce.has(message)) return;
+    this.warnedOnce.add(message);
     this.write(`${PREFIX} ${message}`, 'warn');
   }
 

@@ -732,4 +732,12 @@ describe('OpenCode 1', () => {
       },
     }).warn('x', 'careful');
   });
+
+  it('warn once about a misspelled option, however many instances run in the directory', () => {
+    const { open, log } = host();
+    open(DIR, { capture_content: false });
+    open(DIR, { capture_content: false });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toContain('"capture_content" (did you mean "captureContent"?)');
+  });
 });

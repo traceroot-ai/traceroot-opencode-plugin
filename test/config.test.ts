@@ -6,6 +6,7 @@ import {
   readDestination,
   resolveSettings,
   strictest,
+  unknownOptions,
 } from '../src/config.js';
 
 describe('readDestination', () => {
@@ -171,5 +172,31 @@ describe('flag and routing options', () => {
       'apiKey',
       'hostUrl',
     ]);
+  });
+
+  it.each([
+    ['capture_content', 'captureContent'],
+    ['CaptureContent', 'captureContent'],
+    ['captureContnet', 'captureContent'],
+    ['max-chars', 'maxChars'],
+    ['enable', 'enabled'],
+    ['enabeld', 'enabled'],
+    ['envirenment', 'environment'],
+    ['debugg', 'debug'],
+    // These mean the opposite, so following a suggestion would turn capture or tracing on.
+    ['noCaptureContent', undefined],
+    ['captureContentOff', undefined],
+    ['disabled', undefined],
+    ['content', undefined],
+    ['userId', undefined],
+    ['', undefined],
+  ])('names the unknown option %j and suggests %s', (name, suggestion) => {
+    expect(unknownOptions({ [name]: true })).toEqual([{ name, suggestion }]);
+  });
+  it('takes no option it reads for an unknown one, nor a routing option', () => {
+    const known = { enabled: 1, captureContent: 1, maxChars: 1, environment: 1, debug: 1 };
+    expect(unknownOptions({ ...known, apiKey: 1, api_key: 1, hostUrl: 1, host_url: 1 })).toEqual(
+      [],
+    );
   });
 });

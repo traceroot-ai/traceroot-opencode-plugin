@@ -180,6 +180,112 @@ describe('Capture', () => {
     expect(lines.join('\n')).not.toContain('repo-key');
   });
 
+  describe('settings it cannot use', () => {
+    /** The warnings that directories' options cause. Each entry sets the plugin up once. */
+    function warnings(
+      settings: Record<string, string>,
+      ...setups: Array<[directory: string, options: Record<string, unknown>, workspaceID?: string]>
+    ) {
+      const lines: string[] = [];
+      const capture = new Capture(
+        settings,
+        new Logger((l, level) => level === 'warn' && lines.push(l)),
+        new RecordingSender(),
+      );
+      for (const [directory, options, workspaceID] of setups)
+        capture.register({
+          ...fakeContext(directory, options).context,
+          location: { directory, workspaceID },
+        });
+      return lines;
+    }
+
+    it('names unknown plugin options in one warning, and suggests a known one that is close', () => {
+      const lines = warnings(env, ['/a', { capture_content: false, colour: 'secret-value' }]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('"capture_content" (did you mean "captureContent"?), "colour"');
+      expect(lines[0]).toContain('/a');
+      expect(lines[0]).not.toContain('secret-value');
+    });
+
+    it('warns once per directory, however often the plugin is set up there', () => {
+      const wrong = { capture_content: false, maxChars: '20k' };
+      const lines = warnings(env, ['/a', wrong], ['/a', wrong, 'ws1'], ['/a', wrong, 'ws2']);
+      expect(lines).toHaveLength(2);
+      expect(warnings(env, ['/a', wrong], ['/b', wrong], ['/a', wrong])).toHaveLength(4);
+      // A mistake added to the directory later is still reported.
+      const later = warnings(env, ['/a', wrong], ['/a', { ...wrong, colour: 1 }]);
+      expect(later).toHaveLength(3);
+      expect(later[2]).toContain('"colour"');
+    });
+
+    it('says once that tracing stays off when it is turned on without an API key', () => {
+      const lines = warnings({ TRACEROOT_ENABLED: 'true' }, ['/a', {}], ['/a', {}], ['/b', {}]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('tracing stays off');
+      expect(lines[0]).toContain('TRACEROOT_API_KEY');
+      // A blank key is a missing one.
+      expect(warnings({ TRACEROOT_ENABLED: '1', TRACEROOT_API_KEY: ' ' }, ['/a', {}])).toHaveLength(
+        1,
+      );
+    });
+
+    it.each(['20k', '20,000', '0', '-5', '1.5'])(
+      'warns once about the unreadable environment limit %s',
+      (value) => {
+        const settings = { ...env, TRACEROOT_OPENCODE_MAX_CHARS: value };
+        const lines = warnings(settings, ['/a', {}], ['/a', {}], ['/b', {}]);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('TRACEROOT_OPENCODE_MAX_CHARS');
+        expect(lines[0]).toContain('default of 20000');
+      },
+    );
+
+    it.each(['20k', '', 0, -5, 1.5, null, true])(
+      'warns about the unreadable maxChars option %j',
+      (maxChars) => {
+        const lines = warnings(env, ['/a', { maxChars }]);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('"maxChars"');
+        expect(lines[0]).toContain('/a');
+        expect(lines[0]).toContain('default of 20000');
+      },
+    );
+
+    it('never writes a key or a value to the log, not even a key pasted as an option name', () => {
+      const key = 'tr-0a1b2c3d-0000-4000-8000-00000000cafe';
+      const lines = warnings(
+        { TRACEROOT_ENABLED: 'true', TRACEROOT_API_KEY: key, TRACEROOT_OPENCODE_MAX_CHARS: 'v-1' },
+        [
+          '/a',
+          { apiKey: key, maxChars: 'v-2', token: 'v-3', [key]: true, [`apiKey=${key}`]: true },
+        ],
+      );
+      expect(lines).toHaveLength(4);
+      expect(lines.join('\n')).not.toMatch(/0a1b2c3d|cafe|v-\d/);
+      expect(lines.join('\n')).toContain('"token", 2 not shown');
+    });
+
+    it('stays quiet about settings it can use', () => {
+      const options = {
+        enabled: true,
+        captureContent: false,
+        maxChars: '500',
+        environment: 'dev',
+        debug: false,
+      };
+      expect(warnings(env, ['/a', options], ['/b', {}])).toEqual([]);
+      const none = null as unknown as Record<string, unknown>;
+      expect(warnings(env, ['/a', none])).toEqual([]);
+      expect(warnings({ ...env, TRACEROOT_OPENCODE_MAX_CHARS: ' 500 ' }, ['/a', {}])).toEqual([]);
+      // Blank counts as unset, as for the other environment variables that hold a value.
+      expect(warnings({ ...env, TRACEROOT_OPENCODE_MAX_CHARS: '' }, ['/a', {}])).toEqual([]);
+      // Without TRACEROOT_ENABLED nobody asked for tracing, so a missing key is no surprise.
+      expect(warnings({}, ['/a', {}])).toEqual([]);
+      expect(warnings({ TRACEROOT_ENABLED: 'false' }, ['/a', {}])).toEqual([]);
+    });
+  });
+
   it('survives malformed events', () => {
     const capture = new Capture(env, new Logger(() => {}), new RecordingSender());
     capture.register(fakeContext('/a').context);

@@ -22,6 +22,11 @@ export const DEFAULT_MAX_CHARS = 20_000;
 // opencode.json can add plugin options, so these are never read from options.
 const ROUTING_OPTIONS = ['apiKey', 'api_key', 'hostUrl', 'host_url'];
 
+const API_KEY_VARIABLES = ['TRACEROOT_OPENCODE_API_KEY', 'TRACEROOT_API_KEY'];
+
+/** The plugin options that resolveSettings reads. */
+const KNOWN_OPTIONS = ['enabled', 'captureContent', 'maxChars', 'environment', 'debug'];
+
 function envValue(env: Env, ...keys: string[]): string | undefined {
   for (const key of keys) {
     const value = env[key];
@@ -56,7 +61,7 @@ function positiveInt(value: unknown): number | undefined {
 }
 
 export function readDestination(env: Env): Destination | undefined {
-  const apiKey = envValue(env, 'TRACEROOT_OPENCODE_API_KEY', 'TRACEROOT_API_KEY');
+  const apiKey = envValue(env, ...API_KEY_VARIABLES);
   if (!apiKey) return undefined;
   const hostUrl = (
     envValue(env, 'TRACEROOT_OPENCODE_HOST_URL', 'TRACEROOT_HOST_URL') ?? DEFAULT_HOST_URL
@@ -78,6 +83,48 @@ export function strictest(a: Settings, b: Settings): Settings {
 /** Plugin option names that were ignored because only the environment may set them. */
 export function ignoredRoutingOptions(options: Readonly<Record<string, unknown>>): string[] {
   return ROUTING_OPTIONS.filter((key) => options[key] !== undefined);
+}
+
+/** Whether `a` is `b` with at most one typo: a wrong, extra, missing or swapped letter. */
+function isTypoOf(a: string, b: string): boolean {
+  let same = 0;
+  while (same < a.length && a[same] === b[same]) same++;
+  const x = a.slice(same);
+  const y = b.slice(same);
+  return (
+    x.slice(1) === y.slice(1) ||
+    x.slice(1) === y ||
+    x === y.slice(1) ||
+    (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2))
+  );
+}
+
+/**
+ * The known option that `name` probably means. Only one typo is allowed, because names further
+ * away can mean the opposite, such as `noCaptureContent`.
+ */
+function closestOption(name: string): string | undefined {
+  const letters = name.toLowerCase().replace(/[_-]/g, '');
+  return KNOWN_OPTIONS.find((known) => isTypoOf(letters, known.toLowerCase()));
+}
+
+/** Plugin options that nothing reads, each with the known option it probably means. */
+export function unknownOptions(
+  options: Readonly<Record<string, unknown>>,
+): Array<{ name: string; suggestion?: string }> {
+  return Object.keys(options)
+    .filter((name) => !KNOWN_OPTIONS.includes(name) && !ROUTING_OPTIONS.includes(name))
+    .map((name) => ({ name, suggestion: closestOption(name) }));
+}
+
+/** Whether tracing is turned on but cannot start because no API key is set. */
+export function lacksApiKey(env: Env): boolean {
+  return flag(env.TRACEROOT_ENABLED) === true && !envValue(env, ...API_KEY_VARIABLES);
+}
+
+/** Whether a character limit is set to something other than a positive whole number. */
+export function isUnreadableLimit(value: unknown): boolean {
+  return value !== undefined && positiveInt(value) === undefined;
 }
 
 /**
