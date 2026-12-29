@@ -196,13 +196,34 @@ describe('buildSpans', () => {
     expect(new Set(tools.map((s) => s.spanContext().spanId)).size).toBe(2);
   });
 
-  it('truncates long content and flags it', () => {
-    const t = turnOf(new Events('ses_t').readTurn('x'.repeat(50)));
-    const [root] = buildSpans(t, { settings: { ...on, maxChars: 10 }, hostVersion: '2.5.0' });
-    expect(String(root!.attributes['traceroot.span.input'])).toMatch(
-      /^x{10}…\[truncated 40 chars\]$/,
-    );
+  it.each([
+    ['counts the marker in the limit', 'x'.repeat(50), 30, 'xxxxxxxxx…[truncated 41 chars]'],
+    [
+      'allows for an extra digit in the count',
+      'x'.repeat(110),
+      30,
+      'xxxxxxxx…[truncated 102 chars]',
+    ],
+    [
+      'keeps a surrogate pair intact before the marker',
+      'a😀' + 'x'.repeat(30),
+      23,
+      'a…[truncated 32 chars]',
+    ],
+    ['allows just the marker', 'x'.repeat(50), 21, '…[truncated 50 chars]'],
+    ['omits a marker that cannot fit', 'x'.repeat(50), 10, 'xxxxxxxxxx'],
+  ] as const)('truncates long content and %s', (_, text, maxChars, expected) => {
+    const t = turnOf(new Events('ses_t').readTurn(text));
+    const [root] = buildSpans(t, { settings: { ...on, maxChars }, hostVersion: '2.5.0' });
+    expect(root!.attributes['traceroot.span.input']).toBe(expected);
     expect(meta(root!).truncated).toBe(true);
+  });
+
+  it('keeps content at the character limit unchanged', () => {
+    const text = 'x'.repeat(30);
+    const t = turnOf(new Events('ses_t').readTurn(text));
+    const [root] = buildSpans(t, { settings: { ...on, maxChars: 30 }, hostVersion: '2.5.0' });
+    expect(root!.attributes['traceroot.span.input']).toBe(text);
   });
 
   it("sends OpenCode's error type as an exception event, without the message, on each failed span", () => {
@@ -258,7 +279,7 @@ describe('buildSpans', () => {
   it('never cuts inside a surrogate pair, and never sends an unpaired one', () => {
     const t = turnOf(new Events('ses_u').readTurn('a😀😀'));
     const [root] = buildSpans(t, { settings: { ...on, maxChars: 2 }, hostVersion: '2.5.0' });
-    expect(root!.attributes['traceroot.span.input']).toBe('a…[truncated 4 chars]');
+    expect(root!.attributes['traceroot.span.input']).toBe('a');
     // protobufjs writes an unpaired surrogate in a short string as bytes that are not UTF-8
     // (ED A0..BF), which TraceRoot cannot decode.
     const u = new Events('ses_u2');
@@ -364,6 +385,6 @@ describe('status', () => {
         { type: 'APIError', message: 'x'.repeat(30), status: 400 },
         { ...on, maxChars: 12 },
       ),
-    ).toBe('APIError (HT…[truncated 39 chars]');
+    ).toBe('APIError (HT');
   });
 });
