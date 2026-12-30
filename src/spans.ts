@@ -169,9 +169,12 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       previousResults && prompt !== undefined
         ? { tool_results: previousResults, prompt }
         : (previousResults ?? prompt);
-    drafts.push(llmDraft(step, stepSpanId, rootId, input, text));
-
     const tools = (toolsByStep.get(step.id) ?? []).sort((a, b) => a.startedAt - b.startedAt);
+    const [output, wasCut] =
+      content && tools.length ? toolCallOutput(text, tools, settings.maxChars) : [text, false];
+    truncated ||= wasCut;
+    drafts.push(llmDraft(step, stepSpanId, rootId, input, output));
+
     for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));
     previousResults =
       tools.length > 0
@@ -296,6 +299,69 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     ok: terminal.kind === 'succeeded',
   };
   return [root, ...drafts].map((d) => readable(traceId, d));
+}
+
+// Count the quotes and escapes the prefix will occupy inside the final JSON.
+// Iterating code points keeps both halves of a surrogate pair together.
+function clippedString(value: string, budget: number): string {
+  if (budget <= 2) return '';
+  let remaining = budget - 3; // two quotes and an ellipsis
+  let end = 0;
+  for (const character of value) {
+    remaining -= JSON.stringify(character).length - 2;
+    if (remaining < 0) break;
+    end += character.length;
+  }
+  return value.slice(0, end) + '…';
+}
+
+function toolCallOutput(
+  text: string | undefined,
+  tools: ToolCall[],
+  max: number,
+): [string | undefined, boolean] {
+  const output = {
+    content: text || undefined,
+    tool_calls: tools.map((tool) => ({ name: tool.name ?? 'unknown', args: tool.input ?? null })),
+  };
+  const full = JSON.stringify(output);
+  if (full.length <= max) return [full, false];
+
+  // Keep small fields intact and split the remaining space among the longest
+  // ones. A clipped argument becomes a string, so its JSON must be escaped again.
+  const parts = output.tool_calls.map((call) => {
+    const json = JSON.stringify(call.args);
+    return {
+      size: json.length,
+      value: json,
+      set: (s: string) => {
+        call.args = s;
+      },
+    };
+  });
+  if (text) {
+    parts.push({
+      size: JSON.stringify(text).length,
+      value: text,
+      set: (s) => {
+        output.content = s;
+      },
+    });
+  }
+  parts.sort((a, b) => a.size - b.size);
+  let room = parts.reduce((sum, part) => sum + part.size, max - full.length);
+  for (const [i, part] of parts.entries()) {
+    const share = Math.floor(room / (parts.length - i));
+    if (part.size <= share) {
+      room -= part.size;
+    } else {
+      if (share < 2) return [undefined, true]; // even empty strings won't fit
+      const prefix = clippedString(part.value, share);
+      part.set(prefix);
+      room -= JSON.stringify(prefix).length;
+    }
+  }
+  return [JSON.stringify(output), true];
 }
 
 function stepText(step: Step): string | undefined {

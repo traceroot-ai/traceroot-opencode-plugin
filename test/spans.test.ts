@@ -101,6 +101,85 @@ describe('buildSpans', () => {
     }
   });
 
+  it('shows the requested tools on the model call and keeps a text-only answer plain', () => {
+    const [request, answer] = byType(spans, 'LLM');
+    expect(JSON.parse(String(request!.attributes['traceroot.span.output']))).toEqual({
+      tool_calls: [{ name: 'read', args: { filePath: 'notes.txt' } }],
+    });
+    expect(answer!.attributes['traceroot.span.output']).toBe('The file says hello.');
+    expect(meta(spans[0]!).truncated).toBeFalsy();
+  });
+
+  function mixedStep(content: string, query: string, settings: Settings) {
+    const r = new Events('ses_mixed');
+    const t = turnOf([
+      r.started(),
+      r.stepStarted('m'),
+      r.text('m', content),
+      r.toolInput('m', 'z', 'search'),
+      r.toolCalled('m', 'z', { query }),
+      r.toolInput('m', 'a', 'next'),
+      r.toolCalled('m', 'a', { page: 2 }),
+      r.toolSuccess('m', 'a', 'second'),
+      r.toolSuccess('m', 'z', 'first'),
+      r.stepEnded('m'),
+      r.succeeded(),
+    ]);
+    const result = buildSpans(t, { settings, hostVersion: '2.5.0' });
+    const output = byType(result, 'LLM')[0]!.attributes['traceroot.span.output'];
+    return { output, truncated: meta(result[0]!).truncated };
+  }
+
+  it('keeps the text and calls in request order even when tools finish out of order', () => {
+    const { output } = mixedStep('Looking', 'example', on);
+    expect(JSON.parse(String(output))).toEqual({
+      content: 'Looking',
+      tool_calls: [
+        { name: 'search', args: { query: 'example' } },
+        { name: 'next', args: { page: 2 } },
+      ],
+    });
+    expect(mixedStep('Looking', 'example', off).output).toBeUndefined();
+  });
+
+  it('cuts only the oversized argument, accounting for escaping inside the JSON string', () => {
+    const query = '📝"\\\n'.repeat(16);
+    const { output, truncated } = mixedStep('Looking', query, { ...on, maxChars: 180 });
+    expect(String(output).length).toBeLessThanOrEqual(180);
+    const { content, tool_calls } = JSON.parse(String(output));
+    expect(content).toBe('Looking');
+    expect(tool_calls[0].args).toMatch(/^\{"query":"📝/);
+    expect(tool_calls[0].args).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(tool_calls[1]).toEqual({ name: 'next', args: { page: 2 } });
+    expect(truncated).toBe(true);
+  });
+
+  it('marks the root when only the combined output is too long and cuts text first', () => {
+    const text = 'x'.repeat(80);
+    const { output, truncated } = mixedStep(text, 'small', { ...on, maxChars: 150 });
+    const parsed = JSON.parse(String(output));
+    expect(String(output).length).toBeLessThanOrEqual(150);
+    expect(parsed.content.length).toBeLessThan(text.length);
+    expect(parsed.tool_calls[0].args).toEqual({ query: 'small' });
+    expect(truncated).toBe(true);
+  });
+
+  it('shares space between large fields without cutting a short call', () => {
+    const { output } = mixedStep('x'.repeat(200), 'y'.repeat(200), { ...on, maxChars: 180 });
+    const { content, tool_calls } = JSON.parse(String(output));
+    expect(String(output).length).toBeLessThanOrEqual(180);
+    expect(content).toMatch(/^x+…$/);
+    expect(tool_calls[0].args).toMatch(/^\{"query":"y+…$/);
+    expect(tool_calls[1].args).toEqual({ page: 2 });
+  });
+
+  it('omits output if even the call names and empty fields exceed the limit', () => {
+    expect(mixedStep('Looking', 'example', { ...on, maxChars: 10 })).toEqual({
+      output: undefined,
+      truncated: true,
+    });
+  });
+
   it('captures content when on and drops it when off', () => {
     expect(spans[0]!.attributes['traceroot.span.input']).toBe('read notes.txt');
     expect(spans[0]!.attributes['traceroot.span.output']).toBe('The file says hello.');
