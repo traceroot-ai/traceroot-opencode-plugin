@@ -8,6 +8,7 @@ import {
   strictest,
 } from './config.js';
 import { Sender } from './export.js';
+import { readGitContext } from './git.js';
 import type { Cleanup, HostContext, HostEvent, HostLocation } from './host.js';
 import { traceIdFor } from './ids.js';
 import { Logger } from './log.js';
@@ -285,7 +286,13 @@ export class Capture {
         location !== undefined && this.sinceStartup?.has(locationKey(location)),
       );
       const open = typeof sessionID === 'string' ? this.turns.openTurn(sessionID) : undefined;
-      if (ownRun && location && open) this.noteDirectory(open, locationKey(location));
+      if (open && !open.git) this.readGit(open, sessions.get(open.sessionID));
+      if (ownRun && location && open) {
+        const key = locationKey(location);
+        if (!open.directories && open.gitKey !== key && event.type !== 'session.moved')
+          this.readGit(open, key);
+        this.noteDirectory(open, key);
+      }
       if (turn) this.complete(turn);
     } catch (error) {
       this.log.warn(
@@ -293,6 +300,17 @@ export class Capture {
         `could not handle an OpenCode event (${error instanceof Error ? error.name : 'unknown'})`,
       );
     }
+  }
+
+  /** Starts reading the git context of a turn where it is captured, as soon as its directory is known. */
+  private readGit(turn: Turn, key: string | undefined): void {
+    if (!key) return;
+    turn.gitKey = key;
+    const [instance] = this.places.get(key)?.instances ?? [];
+    turn.git =
+      instance && this.settingsFor(key)?.enabled
+        ? readGitContext(instance.context.location.directory)
+        : {};
   }
 
   /**

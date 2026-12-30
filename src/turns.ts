@@ -1,4 +1,5 @@
 import type { Settings } from './config.js';
+import type { GitContext } from './git.js';
 import type { HostEvent } from './host.js';
 
 /** OpenCode's structured error (session.*.failed). */
@@ -65,6 +66,10 @@ export type Turn = {
    * in where the plugin was running, and the directories it ran in where the plugin was not running yet.
    */
   directories?: { settings?: Settings; settled: Set<string>; pending: Set<string> };
+  /** Set by the capture when the turn starts, for the directory it starts in. Empty until it is read. */
+  git?: GitContext;
+  /** The directory `git` was read in: an enqueued prompt can place a session in another run's directory until its own run names one. */
+  gitKey?: string;
 };
 
 export const SUBSCRIBED_TYPES = [

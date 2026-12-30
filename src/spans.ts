@@ -280,6 +280,10 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       truncated: truncated || undefined,
     }),
   );
+  if (turn.git?.repo) {
+    rootAttrs['traceroot.git.repo'] = turn.git.repo;
+    rootAttrs['traceroot.git.ref'] = turn.git.ref;
+  }
   const rootError =
     terminal.kind === 'failed'
       ? failure(terminal.error)

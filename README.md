@@ -6,7 +6,7 @@
 
 traceroot plugin for [OpenCode](https://opencode.ai) that sends per-turn traces to [traceroot](https://traceroot.ai).
 
-Each OpenCode session is traced with turns, LLM calls, tool executions, token usage, and each turn's outcome.
+Each OpenCode session is traced with turns, LLM calls, tool executions, token usage, and each turn's outcome. In a GitHub repository, each turn also carries the repository's `owner/name` and the current commit.
 
 ---
 
