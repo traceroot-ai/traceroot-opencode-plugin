@@ -136,6 +136,9 @@ describe('recorded OpenCode 1.19.6 sessions', () => {
     });
     expect(error(second[2]!)).toContain('File not found');
     expect(meta(compaction[0]!)).toMatchObject({ terminal: 'failed', agent: 'compaction' });
+    const marks = turns.flat().map((s) => meta(s).compaction);
+    expect(marks.filter((mark) => mark !== undefined)).toEqual([true]);
+    expect(meta(compaction[1]!).compaction).toBe(true);
   });
 
   it("keep the provider's error and count its retries", async () => {
@@ -466,6 +469,38 @@ describe('OpenCode 1', () => {
     ]);
     expect(turns.map((t) => attr(t[0]!, 'input'))).toEqual(['one\n\ntyped meanwhile']);
   });
+
+  it.each([true, false])(
+    'shows the repeated prompt on the call after a compaction, with content capture %s',
+    async (captureContent) => {
+      const { turns, open } = host();
+      const e = new V1Events();
+      await open(DIR, { captureContent }).play([
+        ...e.prompt('u1', 'one'),
+        e.busy(),
+        ...e.step('a1'),
+        e.error('ContextOverflowError'),
+        e.done('a1'),
+        e.call('a2', { summary: true }),
+        e.part('a2', { type: 'step-start' }),
+        e.done('a2', { summary: true }),
+        ...e.prompt('u2', 'one'),
+        ...e.prompt('u3', 'typed meanwhile'),
+        ...e.step('a3'),
+        e.done('a3'),
+        ...e.step('a4'),
+        e.done('a4'),
+        ...e.idle(),
+      ]);
+      const [root, ...calls] = turns[0]!;
+      const inputs = [root!, ...calls].map((s) => attr(s, 'input'));
+      const both = 'one\n\ntyped meanwhile';
+      expect(inputs).toEqual(
+        captureContent ? [both, 'one', undefined, both, undefined] : inputs.map(() => undefined),
+      );
+      expect(calls.map((s) => meta(s).compaction)).toEqual([undefined, true, undefined, undefined]);
+    },
+  );
 
   it('leaves shell mode out although a message waits for the next turn, which then gets it', async () => {
     const { turns, open } = host();

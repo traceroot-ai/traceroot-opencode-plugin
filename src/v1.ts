@@ -203,10 +203,11 @@ export class V1Translator {
   }
 
   private deliver(run: Run, inboxID: string, text: string, emit: Emit): void {
-    // After a context overflow, OpenCode compacts the session and repeats the prompt.
-    if (run.last?.info.summary && run.prompts.has(text)) return;
+    // After a context overflow, OpenCode compacts the session and repeats the prompt. The next call
+    // receives it again, but the user sent it once.
+    const repeated = run.last?.info.summary === true && run.prompts.has(text);
     run.prompts.add(text);
-    emit('session.inbox.enqueued', this.now(), { inboxID, item: { payload: { text } } });
+    emit('session.inbox.enqueued', this.now(), { inboxID, item: { payload: { text }, repeated } });
     emit('session.inbox.delivered', this.now(), { inboxID });
   }
 
@@ -349,6 +350,7 @@ export class V1Translator {
       assistantMessageID: call.id,
       agent: str(info.agent) ?? str(info.mode),
       started,
+      compaction: info.summary === true,
       model: {
         id: str(info.modelID),
         providerID: str(info.providerID),

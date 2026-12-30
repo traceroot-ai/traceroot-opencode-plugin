@@ -222,6 +222,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
         variant: step.model?.variant,
         agent: step.agent,
         retries: step.retries || undefined,
+        compaction: step.compaction,
         finished: finished ? undefined : false,
       }),
     );

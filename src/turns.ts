@@ -27,6 +27,8 @@ export type Step = {
   retries: number;
   /** Prompts delivered since the step before this one started: the new input this model call received. */
   prompts: string[];
+  /** The call writes a summary of the session, so that a full context can be replaced by it. */
+  compaction?: boolean;
 };
 
 export type ToolCall = {
@@ -54,6 +56,8 @@ export type Turn = {
   key: string;
   startedAt: number;
   prompts: string[];
+  /** Prompts for the next model call: those delivered since the last one started, repeated ones too. */
+  nextPrompts: string[];
   steps: Map<string, Step>;
   /** By step and call id: a provider can reuse a call id in a later step. */
   tools: Map<string, ToolCall>;
@@ -94,7 +98,7 @@ type SessionState = {
    * ended, or the session moved and ran in a directory whose settings are not known.
    */
   notResumed?: boolean;
-  inbox: Map<string, string>;
+  inbox: Map<string, { text: string; repeated: boolean }>;
   /** Tool names seen before their call event, by step and call id. */
   toolNames: Map<string, string>;
   /** Events seen for this session, and that count and the end of its open execution's last interim version. */
@@ -183,21 +187,23 @@ export class TurnAssembler {
     switch (event.type) {
       case 'session.inbox.enqueued': {
         const inboxID = str(data.inboxID);
-        const payload = asData(asData(data.item).payload);
-        const text = str(payload.text);
+        const item = asData(data.item);
+        const text = str(asData(item.payload).text);
         if (inboxID && text !== undefined) {
           if (s.inbox.size >= MAX_INBOX) s.inbox.delete(s.inbox.keys().next().value as string);
-          s.inbox.set(inboxID, text);
+          s.inbox.set(inboxID, { text, repeated: item.repeated === true });
         }
         return undefined;
       }
       case 'session.inbox.delivered': {
         const inboxID = str(data.inboxID);
-        const text = inboxID ? s.inbox.get(inboxID) : undefined;
+        const prompt = inboxID ? s.inbox.get(inboxID) : undefined;
         if (inboxID) s.inbox.delete(inboxID);
         // OpenCode delivers prompts only inside an execution. Without an open turn, this one's start
         // was missed (tracing was turned on while it ran), so it is not captured, nor is its prompt.
-        if (text !== undefined) turn?.prompts.push(text);
+        if (!prompt || !turn) return undefined;
+        turn.nextPrompts.push(prompt.text);
+        if (!prompt.repeated) turn.prompts.push(prompt.text);
         return undefined;
       }
       case 'session.execution.started': {
@@ -254,8 +260,6 @@ export class TurnAssembler {
           }
           return undefined;
         }
-        let given = 0;
-        for (const s of turn.steps.values()) given += s.prompts.length;
         turn.steps.set(stepId, {
           id: stepId,
           startedAt: num(data.started) ?? at,
@@ -263,8 +267,10 @@ export class TurnAssembler {
           agent: str(data.agent),
           texts: new Map(),
           retries: 0,
-          prompts: turn.prompts.slice(given),
+          prompts: turn.nextPrompts,
+          compaction: data.compaction === true || undefined,
         });
+        turn.nextPrompts = [];
         return undefined;
       }
       case 'session.step.ended':
@@ -347,7 +353,15 @@ export class TurnAssembler {
   }
 
   private open(s: SessionState, sessionID: string, key: string, startedAt: number): Turn {
-    s.open = { sessionID, key, startedAt, prompts: [], steps: new Map(), tools: new Map() };
+    s.open = {
+      sessionID,
+      key,
+      startedAt,
+      prompts: [],
+      nextPrompts: [],
+      steps: new Map(),
+      tools: new Map(),
+    };
     return s.open;
   }
 
