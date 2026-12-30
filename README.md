@@ -48,12 +48,13 @@ In its `opencode.json`, the list is called `plugin`:
 
 Tracing is opt-in. Set the following environment variables before starting OpenCode:
 
-| Variable                    | Required | Description                                                                                                |
-| --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
-| `TRACEROOT_ENABLED`         | Yes      | Set to `true` to enable tracing.                                                                           |
-| `TRACEROOT_API_KEY`         | Yes      | Your traceroot API key. Find it at [app.traceroot.ai](https://app.traceroot.ai) under Settings > API Keys. |
-| `TRACEROOT_HOST_URL`        | No       | traceroot base URL. Defaults to the hosted service. Set this only when self-hosting.                       |
-| `TRACEROOT_CAPTURE_CONTENT` | No       | Set to `false` to leave out prompts, model text, tool input and output, and error messages. On by default. |
+| Variable                        | Required | Description                                                                                                |
+| ------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
+| `TRACEROOT_ENABLED`             | Yes      | Set to `true` to enable tracing.                                                                           |
+| `TRACEROOT_API_KEY`             | Yes      | Your traceroot API key. Find it at [app.traceroot.ai](https://app.traceroot.ai) under Settings > API Keys. |
+| `TRACEROOT_HOST_URL`            | No       | traceroot base URL. Defaults to the hosted service. Set this only when self-hosting.                       |
+| `TRACEROOT_CAPTURE_CONTENT`     | No       | Set to `false` to leave out prompts, model text, tool input and output, and error messages. On by default. |
+| `TRACEROOT_ADDITIONAL_METADATA` | No       | JSON object of your own fields to filter traces by, for example `{"team":"core"}`. Sent with every trace.  |
 
 Example (add to `~/.zshrc`, `~/.bashrc`, or your shell profile):
 

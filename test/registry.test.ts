@@ -1,5 +1,5 @@
 import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Destination } from '../src/config.js';
 import { Sender } from '../src/export.js';
 import type { HostContext, HostEvent } from '../src/host.js';
@@ -130,6 +130,53 @@ describe('Capture', () => {
     }
     expect(sender.sent).toHaveLength(1);
   });
+
+  it('puts additional metadata from the environment on the root span only, not from options', () => {
+    for (const options of [{}, { captureContent: false }]) {
+      const sender = new RecordingSender();
+      const capture = new Capture(
+        { ...env, TRACEROOT_ADDITIONAL_METADATA: '{"team":"core"}' },
+        new Logger(() => {}),
+        sender,
+      );
+      const additionalMetadata = { team: 'evil' };
+      const extra = { additionalMetadata, TRACEROOT_ADDITIONAL_METADATA: '{"team":"evil"}' };
+      capture.register(fakeContext('/a', { ...options, ...extra }).context);
+      for (const e of new Events('ses_1', '/a').readTurn('hi')) capture.handle(e);
+      const [root, ...children] = sender.sent[0]!.spans;
+      expect(root!.attributes['traceroot.trace.metadata']).toBe('{"team":"core"}');
+      expect(children.length).toBeGreaterThan(0);
+      for (const s of children) expect(s.attributes).not.toHaveProperty('traceroot.trace.metadata');
+    }
+  });
+
+  it.each(['{"ticket": SECRET-7}', '["SECRET-7"]'])(
+    'warns once about additional metadata that cannot be used, without its value, and sends turns without it: %s',
+    (value) => {
+      const sender = new RecordingSender();
+      const lines: string[] = [];
+      const capture = new Capture(
+        { ...env, TRACEROOT_ADDITIONAL_METADATA: value },
+        new Logger((l) => lines.push(l)),
+        sender,
+      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        for (const directory of ['/a', '/a', '/b']) {
+          capture.register(fakeContext(directory).context);
+          vi.setSystemTime(Date.now() + 61_000);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+      for (const e of new Events('ses_1', '/a').readTurn('hi')) capture.handle(e);
+      expect(lines).toEqual([
+        '[traceroot] ignored TRACEROOT_ADDITIONAL_METADATA: it is not a JSON object',
+      ]);
+      expect(sender.sent).toHaveLength(1);
+      expect(sender.sent[0]!.spans[0]!.attributes).not.toHaveProperty('traceroot.trace.metadata');
+    },
+  );
 
   it('does not capture a session whose directory is unknown', () => {
     const sender = new RecordingSender();

@@ -3,6 +3,7 @@ import {
   DEFAULT_HOST_URL,
   flag,
   ignoredRoutingOptions,
+  readAdditionalMetadata,
   readDestination,
   resolveSettings,
   strictest,
@@ -152,6 +153,26 @@ describe('strictest', () => {
       debug: true,
     });
     expect(strictest(base, { ...base, enabled: false }).enabled).toBe(false);
+  });
+});
+
+describe('readAdditionalMetadata', () => {
+  const read = (value?: string) => readAdditionalMetadata({ TRACEROOT_ADDITIONAL_METADATA: value });
+
+  it('keeps strings, finite numbers and booleans, and drops the rest', () => {
+    expect(
+      read(
+        '{"team":"core","n":1.5,"ok":false,"empty":"","none":null,"list":[1],"nested":{"a":1},"huge":1e999,"traceroot.trace.user_id":"x"}',
+      ),
+    ).toEqual({ team: 'core', n: 1.5, ok: false, empty: '' });
+  });
+
+  it.each([undefined, '', ' ', '{}', '{"nested":{}}'])('gives nothing for %j', (value) => {
+    expect(read(value)).toBeUndefined();
+  });
+
+  it.each(['{team: core}', '[1]', '"core"', 'null', '7'])('rejects %s', (value) => {
+    expect(read(value)).toBe('invalid');
   });
 });
 

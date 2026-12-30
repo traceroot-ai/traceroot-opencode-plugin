@@ -1,7 +1,9 @@
 import {
+  type AdditionalMetadata,
   type Destination,
   type Env,
   ignoredRoutingOptions,
+  readAdditionalMetadata,
   readDestination,
   resolveSettings,
   type Settings,
@@ -70,6 +72,8 @@ class BoundedSet {
 export class Capture {
   private readonly places = new Map<string, Place>();
   private readonly destination: Destination | undefined;
+  private readonly additionalMetadata: AdditionalMetadata | 'invalid' | undefined;
+  private warnedMetadata = false;
   /** The directory of each session, by session id. */
   private readonly sessions = new Map<string, string>();
   private readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
@@ -93,6 +97,7 @@ export class Capture {
     private readonly uptime: () => number = () => process.uptime(),
   ) {
     this.destination = readDestination(env);
+    this.additionalMetadata = readAdditionalMetadata(env);
   }
 
   /**
@@ -113,6 +118,17 @@ export class Capture {
     if (this.uptime() < STARTUP_S) this.sinceStartup?.add(key);
     this.live += 1;
     this.app = context.app;
+    if (
+      this.additionalMetadata === 'invalid' &&
+      !this.warnedMetadata &&
+      this.settingsFor(key)?.enabled
+    ) {
+      this.warnedMetadata = true;
+      this.log.warn(
+        'additional-metadata',
+        'ignored TRACEROOT_ADDITIONAL_METADATA: it is not a JSON object',
+      );
+    }
     const ignored = ignoredRoutingOptions(context.options ?? {});
     if (ignored.length > 0) {
       this.log.warn(
@@ -353,7 +369,12 @@ export class Capture {
       );
       return;
     }
-    const spans = buildSpans(turn, { settings, hostVersion: this.app.version });
+    const spans = buildSpans(turn, {
+      settings,
+      hostVersion: this.app.version,
+      additionalMetadata:
+        this.additionalMetadata === 'invalid' ? undefined : this.additionalMetadata,
+    });
     this.sender.enqueue(this.destination, traceIdFor(turn.sessionID, turn.key), spans);
   }
 }

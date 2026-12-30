@@ -55,6 +55,28 @@ function positiveInt(value: unknown): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
+/** The user's own trace fields. */
+export type AdditionalMetadata = Readonly<Record<string, string | number | boolean>>;
+
+/** Reads the user's own trace fields: undefined when there are none, 'invalid' when the value is not a JSON object. */
+export function readAdditionalMetadata(env: Env): AdditionalMetadata | 'invalid' | undefined {
+  const text = envValue(env, 'TRACEROOT_ADDITIONAL_METADATA');
+  if (!text) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return 'invalid';
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'invalid';
+  const kept = Object.entries(value).filter(
+    ([key, v]) =>
+      !key.startsWith('traceroot.') &&
+      (typeof v === 'string' || typeof v === 'boolean' || Number.isFinite(v)),
+  );
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 export function readDestination(env: Env): Destination | undefined {
   const apiKey = envValue(env, 'TRACEROOT_OPENCODE_API_KEY', 'TRACEROOT_API_KEY');
   if (!apiKey) return undefined;

@@ -148,6 +148,16 @@ describe('recorded OpenCode 1.19.6 sessions', () => {
     expect(meta(call!).retries).toBe(5);
   });
 
+  it('carry additional metadata on the root span only', async () => {
+    const { turns, open } = host({ ...ENV, TRACEROOT_ADDITIONAL_METADATA: '{"team":"core"}' });
+    await open().play(fixture('tools-and-compaction'));
+    expect(turns).toHaveLength(4);
+    for (const spans of turns)
+      expect(spans.map((s) => s.attributes['traceroot.trace.metadata'])).toEqual(
+        spans.map((_, i) => (i === 0 ? '{"team":"core"}' : undefined)),
+      );
+  });
+
   it('end a stopped turn after OpenCode completed what it stopped', async () => {
     const { turns, open } = host();
     await open().play(fixture('interrupted-by-user'));

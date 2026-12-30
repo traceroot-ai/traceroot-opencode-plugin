@@ -72,6 +72,19 @@ describe('buildSpans', () => {
     expect(byType(spans, 'AGENT')[0]!.attributes['gen_ai.usage.input_tokens']).toBeUndefined();
   });
 
+  it('cuts long additional metadata strings', () => {
+    const note = 'a'.repeat(100);
+    const [root] = buildSpans(turn, {
+      settings: { ...on, maxChars: 30 },
+      hostVersion: '2.5.0',
+      additionalMetadata: { note, n: 1234567, ok: true },
+    });
+    const sent = JSON.parse(String(root!.attributes['traceroot.trace.metadata']));
+    expect(sent).toMatchObject({ n: 1234567, ok: true });
+    expect(sent.note).toMatch(/^a+…\[truncated \d+ chars\]$/);
+    expect(sent.note.length).toBeLessThan(note.length);
+  });
+
   it('adds reasoning to output', () => {
     const r = new Events('ses_r');
     const t = turnOf([

@@ -7,17 +7,18 @@ import {
 } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
-import type { Settings } from './config.js';
+import type { AdditionalMetadata, Settings } from './config.js';
 import { spanIdFor, traceIdFor } from './ids.js';
 import type { HostError, Step, ToolCall, Turn } from './turns.js';
 import { PLUGIN_NAME, PLUGIN_VERSION } from './version.js';
 
 export const ROOT_NAME = 'OpenCode Turn';
 
-/** What the span builder needs besides the turn: the directory's settings and the host version. */
+/** What the span builder needs besides the turn: the directory's settings, the host version and the user's own trace fields. */
 export type SpanContextInfo = {
   settings: Settings;
   hostVersion: string;
+  additionalMetadata?: AdditionalMetadata;
 };
 
 const resource = resourceFromAttributes({ 'service.name': 'opencode' });
@@ -266,6 +267,10 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
   const rootAttrs = common({ 'traceroot.span.type': 'AGENT' });
   io(rootAttrs, 'traceroot.span.input', joinPrompts(turn.prompts));
   io(rootAttrs, 'traceroot.span.output', lastText);
+  if (info.additionalMetadata)
+    rootAttrs['traceroot.trace.metadata'] = JSON.stringify(info.additionalMetadata, (_key, v) =>
+      typeof v === 'string' ? cut(v, settings.maxChars)[0] : v,
+    );
   rootAttrs['traceroot.span.metadata'] = JSON.stringify(
     prune({
       host: 'opencode',
