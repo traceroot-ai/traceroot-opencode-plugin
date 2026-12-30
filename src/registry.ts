@@ -1,7 +1,9 @@
 import {
   type Destination,
   type Env,
+  exceedsMaxChars,
   ignoredRoutingOptions,
+  MAX_MAX_CHARS,
   readDestination,
   resolveSettings,
   type Settings,
@@ -75,6 +77,7 @@ export class Capture {
   private readonly seen = new BoundedSet(MAX_SEEN_EVENTS);
   private readonly turns = new TurnAssembler();
   private live = 0;
+  private warnedMaxChars = false;
   private app: HostContext['app'] = { version: 'unknown' };
   /** When the last subscription closed. */
   private silentSince?: number;
@@ -118,6 +121,18 @@ export class Capture {
       this.log.warn(
         'routing-options',
         `ignored plugin option(s) ${ignored.join(', ')}: the traceroot key and host are read only from the environment`,
+      );
+    }
+    const settings = this.settingsFor(key);
+    if (
+      !this.warnedMaxChars &&
+      settings?.enabled &&
+      exceedsMaxChars(this.env, context.options ?? {})
+    ) {
+      this.warnedMaxChars = true;
+      this.log.warn(
+        'max-chars',
+        `a character limit can be at most ${MAX_MAX_CHARS}: ${settings.maxChars} applies in ${context.location.directory}`,
       );
     }
     // A running turn that moved here before the plugin ran here reads this directory's settings

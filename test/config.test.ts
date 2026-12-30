@@ -105,6 +105,16 @@ describe('resolveSettings', () => {
     );
   });
 
+  it('caps the character limit', () => {
+    const limit = (value: string, options = {}) =>
+      resolveSettings({ TRACEROOT_OPENCODE_MAX_CHARS: value }, [options], true).maxChars;
+    expect(limit('999999')).toBe(999_999);
+    expect(limit('1000000')).toBe(1_000_000);
+    expect(limit('1000001')).toBe(1_000_000);
+    expect(limit('', { maxChars: 50_000_000 })).toBe(1_000_000);
+    expect(limit('50000000', { maxChars: 40 })).toBe(40);
+  });
+
   it('takes the smallest valid character limit', () => {
     expect(resolveSettings({}, [{}], true).maxChars).toBe(20_000);
     expect(

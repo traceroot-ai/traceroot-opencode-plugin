@@ -17,6 +17,8 @@ export type Settings = {
 
 export const DEFAULT_HOST_URL = 'https://app.traceroot.ai';
 export const DEFAULT_MAX_CHARS = 20_000;
+/** A span's input, output and error message, each cut to this and all 3-byte characters, still fit in one request. */
+export const MAX_MAX_CHARS = 1_000_000;
 
 // Plugin options that would choose where the user's key is sent. A project's
 // opencode.json can add plugin options, so these are never read from options.
@@ -80,12 +82,27 @@ export function ignoredRoutingOptions(options: Readonly<Record<string, unknown>>
   return ROUTING_OPTIONS.filter((key) => options[key] !== undefined);
 }
 
+/** The readable character limits, from the environment and the options. */
+function charLimits(
+  env: Env,
+  optionSets: ReadonlyArray<Readonly<Record<string, unknown>>>,
+): number[] {
+  return [env.TRACEROOT_OPENCODE_MAX_CHARS, ...optionSets.map((o) => o.maxChars)]
+    .map(positiveInt)
+    .filter((n): n is number => n !== undefined);
+}
+
+/** Whether a character limit is set above the cap. */
+export function exceedsMaxChars(env: Env, options: Readonly<Record<string, unknown>>): boolean {
+  return charLimits(env, [options]).some((n) => n > MAX_MAX_CHARS);
+}
+
 /**
  * Settings for one directory. `optionSets` holds the plugin options of every live
  * plugin instance for that directory. The strictest value wins: anything but a true
  * anywhere turns tracing or content capture off, and the smallest character
- * limit applies. Tracing needs `TRACEROOT_ENABLED` set to true and an API key. Options can
- * only turn it off, because a repository's opencode.json can set them.
+ * limit applies, up to MAX_MAX_CHARS. Tracing needs `TRACEROOT_ENABLED` set to true and an API
+ * key. Options can only turn it off, because a repository's opencode.json can set them.
  */
 export function resolveSettings(
   env: Env,
@@ -97,10 +114,7 @@ export function resolveSettings(
     env.TRACEROOT_CAPTURE_CONTENT,
     ...optionSets.map((o) => o.captureContent),
   ];
-  const limits = [
-    positiveInt(env.TRACEROOT_OPENCODE_MAX_CHARS),
-    ...optionSets.map((o) => positiveInt(o.maxChars)),
-  ].filter((n): n is number => n !== undefined);
+  const limits = charLimits(env, optionSets);
   const debugValues = [flag(env.TRACEROOT_OPENCODE_DEBUG), ...optionSets.map((o) => flag(o.debug))];
   const optionEnvironment = optionSets
     .map((o) => o.environment)
@@ -110,7 +124,7 @@ export function resolveSettings(
     enabled:
       hasKey && flag(env.TRACEROOT_ENABLED) === true && !optionSets.some((o) => isOff(o.enabled)),
     captureContent: !contentValues.some(isOff),
-    maxChars: limits.length > 0 ? Math.min(...limits) : DEFAULT_MAX_CHARS,
+    maxChars: limits.length > 0 ? Math.min(...limits, MAX_MAX_CHARS) : DEFAULT_MAX_CHARS,
     environment: envValue(env, 'TRACEROOT_ENVIRONMENT') ?? optionEnvironment,
     debug: debugValues.includes(true),
   };

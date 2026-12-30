@@ -1,5 +1,5 @@
 import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Destination } from '../src/config.js';
 import { Sender } from '../src/export.js';
 import type { HostContext, HostEvent } from '../src/host.js';
@@ -165,6 +165,42 @@ describe('Capture', () => {
     expect(sender.flushes).toBe(1);
     expect(sender.sent).toHaveLength(1);
     expect(sender.sent[0]!.spans[0]!.status.message).toBe('interrupted: shutdown');
+  });
+
+  it.each([
+    ['the environment', '50000000', undefined, 1_000_000],
+    ['an option', undefined, 50_000_000, 1_000_000],
+    ['the environment, with a smaller option', '50000000', 40, 40],
+  ])('warns once about a character limit above the cap from %s', (_from, value, maxChars, used) => {
+    const lines: string[] = [];
+    const capture = new Capture(
+      { ...env, TRACEROOT_OPENCODE_MAX_CHARS: value },
+      new Logger((l) => lines.push(l)),
+      new RecordingSender(),
+    );
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const directory of ['/a', '/a', '/b']) {
+        capture.register(fakeContext(directory, { maxChars }).context);
+        vi.setSystemTime(Date.now() + 61_000);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(lines).toEqual([
+      `[traceroot] a character limit can be at most 1000000: ${used} applies in /a`,
+    ]);
+  });
+
+  it.each(['1000000', '500'])('does not warn about a character limit of %s', (value) => {
+    const lines: string[] = [];
+    const capture = new Capture(
+      { ...env, TRACEROOT_OPENCODE_MAX_CHARS: value },
+      new Logger((l) => lines.push(l)),
+      new RecordingSender(),
+    );
+    capture.register(fakeContext('/a').context);
+    expect(lines).toEqual([]);
   });
 
   it('never sends the key or host from plugin options', () => {

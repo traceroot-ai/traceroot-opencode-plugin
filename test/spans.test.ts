@@ -1,7 +1,8 @@
 import { SpanStatusCode } from '@opentelemetry/api';
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { describe, expect, it } from 'vitest';
-import type { Settings } from '../src/config.js';
+import { MAX_MAX_CHARS, type Settings } from '../src/config.js';
+import { DEFAULT_LIMITS } from '../src/export.js';
 import { estimateSpanBytes } from '../src/size.js';
 import { buildSpans, errorMessage, ROOT_NAME } from '../src/spans.js';
 import { type Turn, TurnAssembler } from '../src/turns.js';
@@ -297,6 +298,31 @@ describe('status', () => {
       code: SpanStatusCode.ERROR,
       message: 'ToolError: File not found: missing.txt',
     });
+  });
+
+  it('fits a span in one request when input, output and error message all reach the cap', () => {
+    const huge = '€'.repeat(MAX_MAX_CHARS + 1);
+    const e = new Events('ses_cap');
+    const [, call] = buildSpans(
+      turnOf([
+        e.enqueued('msg_1', huge),
+        e.started(),
+        e.delivered('msg_1'),
+        e.stepStarted('msg_a'),
+        e.text('msg_a', huge),
+        e.stepFailed('msg_a', huge),
+        e.failed(),
+      ]),
+      { settings: { ...on, maxChars: MAX_MAX_CHARS }, hostVersion: 'x' },
+    );
+    const fields = [
+      call!.attributes['traceroot.span.input'],
+      call!.attributes['traceroot.span.output'],
+      call!.status.message,
+    ];
+    for (const field of fields) expect(String(field)).toContain('…[truncated');
+    expect(ProtobufTraceSerializer.serializeRequest([call!])!.length).toBeGreaterThan(9_000_000);
+    expect(estimateSpanBytes(call!)).toBeLessThan(DEFAULT_LIMITS.maxRequestBytes);
   });
 
   it('marks the root ERROR on a failed or interrupted execution', () => {
