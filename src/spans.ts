@@ -25,11 +25,22 @@ const scope = { name: PLUGIN_NAME, version: PLUGIN_VERSION };
 
 const hrTime = (ms: number): HrTime => [Math.floor(ms / 1000), Math.round((ms % 1000) * 1e6)];
 
-/** Cuts `text` to `max` characters, never inside a surrogate pair, and reports whether it did. */
+/**
+ * Cuts `text` so the result, marker included, is at most `max` characters, never inside a
+ * surrogate pair, and reports whether it did. A `max` too small for the marker gets none.
+ */
 function cut(text: string, max: number): [string, boolean] {
   if (text.length <= max) return [text, false];
-  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
-  return [`${text.slice(0, end)}…[truncated ${text.length - end} chars]`, true];
+  const marker = (removed: number) => `…[truncated ${removed} chars]`;
+  const safe = (end: number) => (/[\uD800-\uDBFF]/.test(text.charAt(end - 1)) ? end - 1 : end);
+  // Reserve room for the longest count this text could need.
+  const room = max - marker(text.length).length;
+  if (room < 0) return [text.slice(0, safe(max)), true];
+  let fit = room;
+  // A shorter count can free a character or so.
+  while (fit + 1 + marker(text.length - fit - 1).length <= max) fit++;
+  const end = safe(fit);
+  return [`${text.slice(0, end)}${marker(text.length - end)}`, true];
 }
 
 const asText = (value: unknown): string =>

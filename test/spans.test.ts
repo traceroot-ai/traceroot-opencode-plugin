@@ -198,10 +198,10 @@ describe('buildSpans', () => {
 
   it('truncates long content and flags it', () => {
     const t = turnOf(new Events('ses_t').readTurn('x'.repeat(50)));
-    const [root] = buildSpans(t, { settings: { ...on, maxChars: 10 }, hostVersion: '2.5.0' });
-    expect(String(root!.attributes['traceroot.span.input'])).toMatch(
-      /^x{10}…\[truncated 40 chars\]$/,
-    );
+    const [root] = buildSpans(t, { settings: { ...on, maxChars: 30 }, hostVersion: '2.5.0' });
+    const input = String(root!.attributes['traceroot.span.input']);
+    expect(input).toMatch(/^x{9}…\[truncated 41 chars\]$/);
+    expect(input.length).toBe(30);
     expect(meta(root!).truncated).toBe(true);
   });
 
@@ -255,10 +255,18 @@ describe('buildSpans', () => {
     ]);
   });
 
+  it('keeps a surrogate pair whole when the marker follows the cut', () => {
+    const message = 'x'.repeat(9) + '😀'.repeat(20);
+    const out = errorMessage({ type: 'E', message }, { ...on, maxChars: 34 });
+    // 'E: ' and 9 x fill 12 characters; the pair that would cross the limit is left out whole.
+    expect(out).toBe(`E: ${'x'.repeat(9)}…[truncated 40 chars]`);
+    expect(out.length).toBeLessThanOrEqual(34);
+  });
+
   it('never cuts inside a surrogate pair, and never sends an unpaired one', () => {
     const t = turnOf(new Events('ses_u').readTurn('a😀😀'));
     const [root] = buildSpans(t, { settings: { ...on, maxChars: 2 }, hostVersion: '2.5.0' });
-    expect(root!.attributes['traceroot.span.input']).toBe('a…[truncated 4 chars]');
+    expect(root!.attributes['traceroot.span.input']).toBe('a');
     // protobufjs writes an unpaired surrogate in a short string as bytes that are not UTF-8
     // (ED A0..BF), which TraceRoot cannot decode.
     const u = new Events('ses_u2');
@@ -364,6 +372,6 @@ describe('status', () => {
         { type: 'APIError', message: 'x'.repeat(30), status: 400 },
         { ...on, maxChars: 12 },
       ),
-    ).toBe('APIError (HT…[truncated 39 chars]');
+    ).toBe('APIError (HT');
   });
 });
