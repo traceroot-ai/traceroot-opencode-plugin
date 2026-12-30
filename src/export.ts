@@ -5,11 +5,14 @@ import type { Logger } from './log.js';
 import { splitBySize } from './size.js';
 import { PLUGIN_NAME, PLUGIN_VERSION } from './version.js';
 
-/** Sends one request body; resolves with the HTTP status, rejects on a network error or abort. */
+/** The HTTP status, with the Retry-After header when there is one. */
+export type Answer = number | { status: number; retryAfter: string };
+
+/** Sends one request body; resolves with the answer, rejects on a network error or abort. */
 export type Transport = (
   url: string,
   init: { body: Uint8Array; headers: Record<string, string>; signal: AbortSignal },
-) => Promise<number>;
+) => Promise<Answer>;
 
 export const fetchTransport: Transport = async (url, init) => {
   // A redirect is not followed: its target's answer is not TraceRoot accepting the turn.
@@ -22,7 +25,8 @@ export const fetchTransport: Transport = async (url, init) => {
   });
   // Read the body so the connection is released.
   await response.arrayBuffer().catch(() => undefined);
-  return response.status;
+  const retryAfter = response.headers.get('retry-after');
+  return retryAfter === null ? response.status : { status: response.status, retryAfter };
 };
 
 export type SenderLimits = {
@@ -59,10 +63,26 @@ type Job = {
   attempts: number;
   /** When to send it next, on the monotonic clock. */
   due: number;
+  /** How long TraceRoot asked to wait in its answer to the last attempt. */
+  retryAfterMs?: number;
 };
 type Outcome = 'accepted' | 'retry' | 'rejected';
 
 const isRetryable = (status: number): boolean => status === 408 || status === 429 || status >= 500;
+
+/** The longest wait a Retry-After header can ask for. */
+const MAX_RETRY_AFTER_MS = 60_000;
+
+/** The wait a Retry-After header asks for, in seconds or as an HTTP date; undefined when it is neither. */
+export function retryAfterMs(value: string | undefined, now = Date.now()): number | undefined {
+  if (value === undefined) return undefined;
+  const ms = /^\d+$/.test(value)
+    ? Number(value) * 1000
+    : value.endsWith(' GMT')
+      ? Date.parse(value) - now
+      : NaN;
+  return Number.isNaN(ms) ? undefined : Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS);
+}
 
 /**
  * Sends turns to TraceRoot, one request at a time. A turn counts as delivered only
@@ -169,7 +189,7 @@ export class Sender {
         if (wait > 0) {
           this.nothingToSend();
           this.pause = new AbortController();
-          await sleep(wait, this.pause.signal);
+          await sleep(wait, this.pause.signal, wait <= Math.max(...this.limits.retryDelaysMs));
           continue;
         }
         this.sending = job;
@@ -197,9 +217,11 @@ export class Sender {
     if (this.queue.some((other) => other !== job && other.traceId === job.traceId)) return false; // a newer version waits
     const { retryDelaysMs } = this.limits;
     const delay = retryDelaysMs[job.attempts - 1];
+    const asked = job.retryAfterMs ?? 0;
     if (this.waiting.size > 0) {
       // Use the time left before a possible exit. After the last try, wait as after a first one.
-      job.due = performance.now() + (delay === undefined ? (retryDelaysMs[0] ?? 0) : 0);
+      job.due =
+        performance.now() + (delay === undefined ? Math.max(retryDelaysMs[0] ?? 0, asked) : 0);
       return true;
     }
     if (delay === undefined) {
@@ -209,13 +231,14 @@ export class Sender {
       );
       return false;
     }
-    job.due = performance.now() + delay;
+    job.due = performance.now() + Math.max(delay, asked);
     return true;
   }
 
   /** Sends every request of `job` not yet accepted. */
   private async attempt(job: Job): Promise<Outcome> {
     job.attempts += 1;
+    job.retryAfterMs = undefined;
     const url = `${job.destination.hostUrl}/api/v1/public/traces`;
     const headers = {
       'Content-Type': 'application/x-protobuf',
@@ -225,9 +248,9 @@ export class Sender {
     };
     for (const batch of job.batches) {
       if (batch.accepted) continue;
-      let status: number;
+      let answer: Answer;
       try {
-        status = await this.transport(url, {
+        answer = await this.transport(url, {
           body: batch.body,
           headers,
           signal: AbortSignal.timeout(this.limits.attemptTimeoutMs),
@@ -240,11 +263,14 @@ export class Sender {
         );
         return 'retry';
       }
+      const { status, retryAfter } =
+        typeof answer === 'number' ? { status: answer, retryAfter: undefined } : answer;
       if (status >= 200 && status < 300) {
         batch.accepted = true;
         continue;
       }
       if (isRetryable(status)) {
+        if (status === 429 || status === 503) job.retryAfterMs = retryAfterMs(retryAfter);
         this.log.warn(
           `http:${status}`,
           `traceroot answered HTTP ${status} for trace ${job.traceId}; attempt ${job.attempts}`,
@@ -289,10 +315,12 @@ async function within(promise: Promise<void>, ms: number): Promise<void> {
   await Promise.race([promise.finally(() => settled.abort()), sleep(ms, settled.signal)]);
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+/** With `keepAlive` false, the wait alone does not keep the process running. */
+function sleep(ms: number, signal?: AbortSignal, keepAlive = true): Promise<void> {
   return new Promise((resolve) => {
     if (ms <= 0 || signal?.aborted) return resolve();
     const timer = setTimeout(done, ms);
+    if (!keepAlive) timer.unref();
     function done() {
       clearTimeout(timer);
       signal?.removeEventListener('abort', done);

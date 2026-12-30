@@ -1,6 +1,13 @@
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
-import { describe, expect, it } from 'vitest';
-import { DEFAULT_LIMITS, Sender, type SenderLimits, type Transport } from '../src/export.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_LIMITS,
+  fetchTransport,
+  retryAfterMs,
+  Sender,
+  type SenderLimits,
+  type Transport,
+} from '../src/export.js';
 import { Logger } from '../src/log.js';
 import { buildSpans } from '../src/spans.js';
 import { type Turn, TurnAssembler } from '../src/turns.js';
@@ -226,6 +233,120 @@ describe('Sender', () => {
   });
 });
 
+describe('Retry-After', () => {
+  /** Answers the first request with `status` and the header, and every later one with 200. */
+  const limited = (status: number, retryAfter: string) => {
+    const at: number[] = [];
+    const transport: Transport = async () => {
+      at.push(performance.now());
+      return at.length === 1 ? { status, retryAfter } : 200;
+    };
+    return { at, transport };
+  };
+
+  it.each([429, 503])('sets when a turn is tried again after a %i', async (status) => {
+    const { at, transport } = limited(status, '1');
+    const sender = new Sender(logger().log, transport, fast);
+    sender.enqueue(destination, 't1', spansFor('s1'));
+    await pause(900);
+    expect(at).toHaveLength(1);
+    expect(sender.pending).toBe(1);
+    await pause(200);
+    expect(at).toHaveLength(2);
+    expect(sender.pending).toBe(0);
+  });
+
+  it.each([
+    ['10', 10_000],
+    [undefined, DEFAULT_LIMITS.retryDelaysMs[0]],
+  ])('waits exactly as asked with Retry-After %s', async (retryAfter, ms) => {
+    vi.useFakeTimers();
+    try {
+      let n = 0;
+      const sender = new Sender(
+        logger().log,
+        async () => (++n === 1 ? (retryAfter ? { status: 429, retryAfter } : 429) : 200),
+        DEFAULT_LIMITS,
+      );
+      sender.enqueue(destination, 't1', spansFor('s1'));
+      await vi.advanceTimersByTimeAsync(ms! - 1);
+      expect(n).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(n).toBe(2);
+      expect(sender.pending).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never makes the pause shorter than the usual one', async () => {
+    const { at, transport } = limited(429, '0');
+    const sender = new Sender(logger().log, transport, { ...fast, retryDelaysMs: [100] });
+    sender.enqueue(destination, 't1', spansFor('s1'));
+    await settle();
+    expect(at).toHaveLength(1);
+    await pause(100);
+    expect(at).toHaveLength(2);
+  });
+
+  it.each([
+    [500, '60'],
+    [429, 'soon'],
+  ])('changes nothing after a %i with the value %s', async (status, retryAfter) => {
+    const { at, transport } = limited(status, retryAfter);
+    const sender = new Sender(logger().log, transport, fast);
+    sender.enqueue(destination, 't1', spansFor('s1'));
+    await settle();
+    expect(at).toHaveLength(2);
+  });
+
+  it('does not hold up a flush, and applies again after it', async () => {
+    let n = 0;
+    const sender = new Sender(
+      logger().log,
+      async () => (++n, { status: 429, retryAfter: '60' }),
+      fast,
+    );
+    sender.enqueue(destination, 't1', spansFor('s1'));
+    await settle();
+    expect(n).toBe(1);
+    const start = performance.now();
+    await sender.flush(1_000);
+    expect(performance.now() - start).toBeLessThan(500);
+    const tries = n;
+    expect(tries).toBeGreaterThan(1);
+    await settle();
+    expect(n).toBe(tries);
+    expect(sender.pending).toBe(1);
+  });
+
+  it('keeps the queue bounds and the credential-free log while a turn waits', async () => {
+    const { log, lines } = logger();
+    const sender = new Sender(log, async () => ({ status: 429, retryAfter: '60' }), {
+      ...fast,
+      maxQueuedTurns: 2,
+    });
+    for (const s of ['s1', 's2', 's3']) {
+      sender.enqueue(destination, s, spansFor(s));
+      await settle();
+    }
+    expect(sender.pending).toBe(2);
+    expect(lines.join('\n')).toContain('dropped trace s1');
+    expect(lines.join('\n')).not.toContain('secret-key');
+  });
+
+  it('is read as seconds or an HTTP date, at most 60 s', () => {
+    const now = Date.parse('2026-12-30T12:00:00Z');
+    expect(retryAfterMs('10', now)).toBe(10_000);
+    expect(retryAfterMs('Wed, 30 Dec 2026 12:00:10 GMT', now)).toBe(10_000);
+    expect(retryAfterMs('3600', now)).toBe(60_000);
+    expect(retryAfterMs('Thu, 31 Dec 2026 12:00:00 GMT', now)).toBe(60_000);
+    expect(retryAfterMs('Wed, 30 Dec 2026 11:00:00 GMT', now)).toBe(0);
+    for (const value of [undefined, '', 'soon', '-5', '1.5', 'never GMT'])
+      expect([value, retryAfterMs(value, now)]).toEqual([value, undefined]);
+  });
+});
+
 describe('Sender.flush', () => {
   it('waits for what is being sent', async () => {
     let delivered = false;
@@ -349,6 +470,20 @@ describe('Sender.flush', () => {
 });
 
 describe('fetchTransport', () => {
+  it('passes on the Retry-After header', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer((_req, res) =>
+      res.writeHead(429, { 'retry-after': '10' }).end('slow down'),
+    );
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const answer = await fetchTransport(
+      `http://127.0.0.1:${(server.address() as { port: number }).port}/`,
+      { body: new Uint8Array([1]), headers: {}, signal: new AbortController().signal },
+    );
+    await new Promise((r) => server.close(r));
+    expect(answer).toEqual({ status: 429, retryAfter: '10' });
+  });
+
   it('does not follow a redirect, so a redirect is never counted as delivered', async () => {
     const { createServer } = await import('node:http');
     const landing = createServer((_req, res) => res.end('ok'));
