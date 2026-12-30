@@ -127,6 +127,29 @@ describe('resolveSettings', () => {
   });
 });
 
+describe('userId', () => {
+  const userId = (env: Record<string, string>, options: Record<string, unknown> = {}) =>
+    resolveSettings(env, [options], true).userId;
+
+  it('comes from the environment, the OpenCode-specific name first', () => {
+    expect(userId({ TRACEROOT_USER_ID: ' ada ' })).toBe('ada');
+    expect(userId({ TRACEROOT_USER_ID: 'ada', TRACEROOT_OPENCODE_USER_ID: 'grace' })).toBe('grace');
+    expect(userId({ TRACEROOT_USER_ID: 'ada', TRACEROOT_OPENCODE_USER_ID: ' ' })).toBe('ada');
+  });
+
+  it('has no default, and is not read from plugin options', () => {
+    expect(userId({})).toBeUndefined();
+    expect(userId({ TRACEROOT_USER_ID: ' ' })).toBeUndefined();
+    expect(userId({}, { userId: 'mallory' })).toBeUndefined();
+    expect(userId({ TRACEROOT_USER_ID: 'ada' }, { userId: 'mallory' })).toBe('ada');
+  });
+
+  it('is kept for a turn that runs in two directories', () => {
+    const settings = resolveSettings({ TRACEROOT_USER_ID: 'ada' }, [], true);
+    expect(strictest(settings, settings).userId).toBe('ada');
+  });
+});
+
 describe('strictest', () => {
   it('keeps the stricter value of each setting', () => {
     const base = {

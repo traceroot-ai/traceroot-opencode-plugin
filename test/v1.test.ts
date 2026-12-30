@@ -194,6 +194,13 @@ describe('recorded OpenCode 1.19.6 sessions', () => {
     });
   });
 
+  it('carry the user id on every span', async () => {
+    const { turns, open } = host({ ...ENV, TRACEROOT_USER_ID: 'ada' });
+    await open(DIR, { userId: 'mallory' }).play(fixture('tools-and-compaction'));
+    expect(turns).toHaveLength(4);
+    for (const span of turns.flat()) expect(span.attributes['traceroot.trace.user_id']).toBe('ada');
+  });
+
   it('contain no text when content capture is off', async () => {
     const { turns, open } = host();
     const project = open(DIR, { captureContent: false });

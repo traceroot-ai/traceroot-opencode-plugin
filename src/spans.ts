@@ -126,6 +126,7 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
   };
   const common = (attrs: Attributes): Attributes => {
     attrs['traceroot.trace.session_id'] = turn.sessionID;
+    if (settings.userId) attrs['traceroot.trace.user_id'] = settings.userId;
     if (settings.environment) attrs['traceroot.environment'] = settings.environment;
     return attrs;
   };

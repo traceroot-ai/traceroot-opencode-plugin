@@ -12,6 +12,8 @@ export type Settings = {
   captureContent: boolean;
   maxChars: number;
   environment?: string;
+  /** Who runs the turns. Read only from the environment, so that a repository cannot name someone else. */
+  userId?: string;
   debug: boolean;
 };
 
@@ -71,6 +73,7 @@ export function strictest(a: Settings, b: Settings): Settings {
     captureContent: a.captureContent && b.captureContent,
     maxChars: Math.min(a.maxChars, b.maxChars),
     environment: a.environment ?? b.environment,
+    userId: a.userId ?? b.userId,
     debug: a.debug || b.debug,
   };
 }
@@ -112,6 +115,7 @@ export function resolveSettings(
     captureContent: !contentValues.some(isOff),
     maxChars: limits.length > 0 ? Math.min(...limits) : DEFAULT_MAX_CHARS,
     environment: envValue(env, 'TRACEROOT_ENVIRONMENT') ?? optionEnvironment,
+    userId: envValue(env, 'TRACEROOT_OPENCODE_USER_ID', 'TRACEROOT_USER_ID'),
     debug: debugValues.includes(true),
   };
 }

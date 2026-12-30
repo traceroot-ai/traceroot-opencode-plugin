@@ -44,6 +44,19 @@ describe('buildSpans', () => {
     }
   });
 
+  it('puts the user id on every span, also when content is off, and only when it is set', () => {
+    for (const settings of [on, off]) {
+      const named = buildSpans(turn, {
+        settings: { ...settings, userId: 'ada' },
+        hostVersion: '2.5.0',
+      });
+      expect(named.map((s) => s.attributes['traceroot.trace.user_id'])).toEqual(
+        spans.map(() => 'ada'),
+      );
+    }
+    for (const s of spans) expect(s.attributes).not.toHaveProperty('traceroot.trace.user_id');
+  });
+
   it('is deterministic', () => {
     const again = buildSpans(turnOf(new Events('ses_1').readTurn('read notes.txt')), {
       settings: on,
