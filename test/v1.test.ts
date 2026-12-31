@@ -732,4 +732,68 @@ describe('OpenCode 1', () => {
       },
     }).warn('x', 'careful');
   });
+
+  it('captures reasoning parts in order, skips empty ones, and drops them when content capture is off', async () => {
+    const scenario = () => {
+      const e = new V1Events();
+      return [
+        ...e.prompt('u1', 'think carefully'),
+        e.busy(),
+        ...e.step('a1'),
+        e.part('a1', { id: 'prt_r1', type: 'reasoning', text: '', time: { start: 1 } }),
+        e.part('a1', { id: 'prt_r2', type: 'reasoning', text: '', time: { start: 2 } }),
+        e.part('a1', { id: 'prt_empty', type: 'reasoning', text: '', time: { start: 3, end: 4 } }),
+        e.part('a1', {
+          id: 'prt_r2',
+          type: 'reasoning',
+          text: 'second thought',
+          time: { start: 2, end: 5 },
+        }),
+        e.part('a1', {
+          id: 'prt_r1',
+          type: 'reasoning',
+          text: 'first thought',
+          time: { start: 1, end: 6 },
+        }),
+        e.part('a1', {
+          id: 'prt_t1',
+          type: 'text',
+          text: 'final answer',
+          time: { start: 7, end: 8 },
+        }),
+        e.done('a1'),
+        ...e.step('a2'),
+        e.part('a2', {
+          id: 'prt_t2',
+          type: 'text',
+          text: 'plain answer',
+          time: { start: 9, end: 10 },
+        }),
+        e.done('a2'),
+        ...e.idle(),
+      ];
+    };
+
+    const captured = host();
+    await captured.open().play(scenario());
+    expect(captured.turns).toHaveLength(1);
+    const [root, first, second] = captured.turns[0]!;
+    expect(JSON.parse(String(attr(first!, 'output')))).toEqual({
+      content: 'final answer',
+      reasoning: 'first thought\nsecond thought',
+    });
+    expect(attr(second!, 'output')).toBe('plain answer');
+    expect(attr(root!, 'output')).toBe('plain answer');
+
+    const quiet = host();
+    await quiet.open(DIR, { captureContent: false }).play(scenario());
+    expect(quiet.turns).toHaveLength(1);
+    const all = JSON.stringify([
+      quiet.log,
+      quiet.turns.flat().map((s) => [s.attributes, s.status, s.events]),
+    ]);
+    expect(all).not.toContain('first thought');
+    expect(all).not.toContain('second thought');
+    expect(all).not.toContain('final answer');
+  });
 });

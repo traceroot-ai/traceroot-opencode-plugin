@@ -23,6 +23,7 @@ export type Step = {
   finish?: string;
   rawFinish?: string;
   texts: Map<number, string>;
+  reasoning: Map<number, string>;
   error?: HostError;
   retries: number;
   /** Prompts delivered since the step before this one started: the new input this model call received. */
@@ -80,6 +81,7 @@ export const SUBSCRIBED_TYPES = [
   'session.step.ended',
   'session.step.failed',
   'session.text.ended',
+  'session.reasoning.ended',
   'session.tool.input.started',
   'session.tool.called',
   'session.tool.success',
@@ -262,6 +264,7 @@ export class TurnAssembler {
           model: ref,
           agent: str(data.agent),
           texts: new Map(),
+          reasoning: new Map(),
           retries: 0,
           prompts: turn.prompts.slice(given),
         });
@@ -287,6 +290,12 @@ export class TurnAssembler {
         const step = stepId ? turn.steps.get(stepId) : undefined;
         const text = str(data.text);
         if (step && text !== undefined) step.texts.set(num(data.ordinal) ?? step.texts.size, text);
+        return undefined;
+      }
+      case 'session.reasoning.ended': {
+        const step = stepId ? turn.steps.get(stepId) : undefined;
+        const text = str(data.text);
+        if (step && text) step.reasoning.set(num(data.ordinal) ?? step.reasoning.size, text);
         return undefined;
       }
       case 'session.tool.input.started': {

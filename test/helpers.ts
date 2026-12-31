@@ -111,6 +111,9 @@ export class Events {
   text(msg: string, text: string, ordinal = 0) {
     return this.ev('session.text.ended', { assistantMessageID: msg, ordinal, text });
   }
+  reasoning(msg: string, text: string, ordinal = 0) {
+    return this.ev('session.reasoning.ended', { assistantMessageID: msg, ordinal, text });
+  }
   toolInput(msg: string, id: string, name: string) {
     return this.ev('session.tool.input.started', { assistantMessageID: msg, id, name });
   }

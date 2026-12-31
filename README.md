@@ -55,6 +55,8 @@ Tracing is opt-in. Set the following environment variables before starting OpenC
 | `TRACEROOT_HOST_URL`        | No       | traceroot base URL. Defaults to the hosted service. Set this only when self-hosting.                       |
 | `TRACEROOT_CAPTURE_CONTENT` | No       | Set to `false` to leave out prompts, model text, tool input and output, and error messages. On by default. |
 
+With content capture on, model calls include reasoning text when OpenCode provides it. These calls use JSON output with `reasoning` and, when present, `content` for the answer. The turn output stays plain answer text.
+
 Example (add to `~/.zshrc`, `~/.bashrc`, or your shell profile):
 
 ```bash

@@ -367,3 +367,254 @@ describe('status', () => {
     ).toBe('APIError (HT…[truncated 39 chars]');
   });
 });
+
+describe('reasoning output', () => {
+  function reasoningStep(
+    parts: Array<{ text: string; ordinal?: number }>,
+    answer: string | undefined,
+    settings: Settings = on,
+  ) {
+    const r = new Events('ses_reasoning');
+    const events = [r.started(), r.stepStarted('m')];
+    for (const part of parts) events.push(r.reasoning('m', part.text, part.ordinal));
+    if (answer !== undefined) events.push(r.text('m', answer));
+    events.push(r.stepEnded('m'), r.succeeded());
+    const result = buildSpans(turnOf(events), { settings, hostVersion: '2.5.0' });
+    const [root] = byType(result, 'AGENT');
+    const [llm] = byType(result, 'LLM');
+    return {
+      spans: result,
+      root: root!,
+      llm: llm!,
+      output: llm!.attributes['traceroot.span.output'],
+    };
+  }
+
+  it('writes {content, reasoning} on LLM output, keeps root output plain, and puts reasoning nowhere else', () => {
+    const { root, llm, output } = reasoningStep(
+      [{ text: 'Check notes first.' }],
+      'The file says hello.',
+    );
+    expect(JSON.parse(String(output))).toEqual({
+      content: 'The file says hello.',
+      reasoning: 'Check notes first.',
+    });
+    expect(root.attributes['traceroot.span.output']).toBe('The file says hello.');
+    expect(meta(root).truncated).toBeFalsy();
+    const otherAttrs = { ...llm.attributes };
+    delete otherAttrs['traceroot.span.output'];
+    expect(JSON.stringify(otherAttrs)).not.toContain('Check notes first.');
+  });
+
+  it('omits content when there is no answer text and keeps plain text when there is no reasoning', () => {
+    const reasoningOnly = reasoningStep([{ text: 'Thinking only.' }], undefined);
+    expect(JSON.parse(String(reasoningOnly.output))).toEqual({ reasoning: 'Thinking only.' });
+    expect(reasoningOnly.root.attributes['traceroot.span.output']).toBeUndefined();
+
+    const emptyAnswer = reasoningStep([{ text: 'Thinking only.' }], '');
+    expect(JSON.parse(String(emptyAnswer.output))).toEqual({ reasoning: 'Thinking only.' });
+
+    const emptyReasoning = reasoningStep([{ text: '' }], 'Plain answer.');
+    expect(emptyReasoning.output).toBe('Plain answer.');
+
+    const noReasoning = reasoningStep([], 'Plain answer.');
+    expect(noReasoning.output).toBe('Plain answer.');
+
+    const r = new Events('ses_multi');
+    const multi = buildSpans(
+      turnOf([
+        r.started(),
+        r.stepStarted('m1'),
+        r.reasoning('m1', 'think 1'),
+        r.text('m1', 'First answer.'),
+        r.stepEnded('m1'),
+        r.stepStarted('m2'),
+        r.reasoning('m2', 'think 2'),
+        r.stepEnded('m2'),
+        r.succeeded(),
+      ]),
+      { settings: on, hostVersion: '2.5.0' },
+    );
+    expect(byType(multi, 'AGENT')[0]!.attributes['traceroot.span.output']).toBe('First answer.');
+    expect(
+      byType(multi, 'LLM').map((s) => JSON.parse(String(s.attributes['traceroot.span.output']))),
+    ).toEqual([{ content: 'First answer.', reasoning: 'think 1' }, { reasoning: 'think 2' }]);
+  });
+
+  it('does not turn empty text separators into an answer', () => {
+    const e = new Events();
+    const result = buildSpans(
+      turnOf([
+        e.started(),
+        e.stepStarted('m'),
+        e.reasoning('m', 'thinking'),
+        e.text('m', '', 0),
+        e.text('m', '', 1),
+        e.stepEnded('m'),
+        e.succeeded(),
+      ]),
+      { settings: on, hostVersion: '2.5.0' },
+    );
+    expect(JSON.parse(String(result[1]!.attributes['traceroot.span.output']))).toEqual({
+      reasoning: 'thinking',
+    });
+    expect(result[0]!.attributes['traceroot.span.output']).toBeUndefined();
+  });
+
+  it('joins multiple reasoning parts in ordinal order and skips empty parts', () => {
+    const { output } = reasoningStep(
+      [
+        { text: 'second thought', ordinal: 2 },
+        { text: '', ordinal: 1 },
+        { text: 'first thought', ordinal: 0 },
+      ],
+      'Final answer.',
+    );
+    expect(JSON.parse(String(output))).toEqual({
+      content: 'Final answer.',
+      reasoning: 'first thought\nsecond thought',
+    });
+  });
+
+  it('drops reasoning everywhere and does not flag truncation when content capture is off', () => {
+    const { spans: result, root } = reasoningStep(
+      [{ text: 'SECRET_REASONING '.repeat(30) }],
+      'SECRET_ANSWER',
+      { ...off, maxChars: 60 },
+    );
+    const serialized = JSON.stringify(result.map((s) => [s.attributes, s.status, s.events]));
+    expect(serialized).not.toContain('SECRET_REASONING');
+    expect(serialized).not.toContain('SECRET_ANSWER');
+    expect(meta(root).truncated).toBeFalsy();
+  });
+
+  it('cuts long reasoning first and keeps a short answer whole within maxChars', () => {
+    const answer = 'The answer is 42.';
+    const reasoning = 'step '.repeat(100);
+    const { root, output } = reasoningStep([{ text: reasoning }], answer, {
+      ...on,
+      maxChars: 140,
+    });
+    const raw = String(output);
+    expect(raw.length).toBeLessThanOrEqual(140);
+    const parsed = JSON.parse(raw) as { content: string; reasoning: string };
+    expect(parsed.content).toBe(answer);
+    expect(parsed.reasoning.length).toBeLessThan(reasoning.length);
+    expect(parsed.reasoning).toContain('…');
+    expect(meta(root).truncated).toBe(true);
+  });
+
+  it('cuts a long answer first and keeps short reasoning whole within maxChars', () => {
+    const answer = 'word '.repeat(100);
+    const reasoning = 'Quick check.';
+    const { root, output } = reasoningStep([{ text: reasoning }], answer, {
+      ...on,
+      maxChars: 140,
+    });
+    const raw = String(output);
+    expect(raw.length).toBeLessThanOrEqual(140);
+    const parsed = JSON.parse(raw) as { content: string; reasoning: string };
+    expect(parsed.reasoning).toBe(reasoning);
+    expect(parsed.content.length).toBeLessThan(answer.length);
+    expect(parsed.content).toContain('…');
+    expect(meta(root).truncated).toBe(true);
+  });
+
+  it.each([
+    ['answer!', 'r'.repeat(100), 40, 'content'],
+    ['yes', '\0'.repeat(10), 33, 'content'],
+    ['a'.repeat(100), 'thought', 40, 'reasoning'],
+  ] as const)(
+    'keeps the shorter field intact even above half the budget (case %#)',
+    (answer, reasoning, maxChars, key) => {
+      const { output, root } = reasoningStep([{ text: reasoning }], answer, { ...on, maxChars });
+      expect(String(output).length).toBeLessThanOrEqual(maxChars);
+      expect(JSON.parse(String(output))[key]).toBe(key === 'content' ? answer : reasoning);
+      expect(meta(root).truncated).toBe(true);
+    },
+  );
+
+  it('keeps the serialized output within maxChars when both answer and reasoning are long', () => {
+    const answer = 'a'.repeat(300);
+    const reasoning = 'r'.repeat(300);
+    const { root, output } = reasoningStep([{ text: reasoning }], answer, {
+      ...on,
+      maxChars: 160,
+    });
+    const raw = String(output);
+    expect(raw.length).toBeLessThanOrEqual(160);
+    const parsed = JSON.parse(raw) as { content: string; reasoning: string };
+    expect(parsed.content).toMatch(/^a+…/);
+    expect(parsed.reasoning).toMatch(/^r+…/);
+    expect(meta(root).truncated).toBe(true);
+  });
+
+  it('truncates reasoning-only output within maxChars', () => {
+    const reasoning = 'r'.repeat(200);
+    const { root, output } = reasoningStep([{ text: reasoning }], undefined, {
+      ...on,
+      maxChars: 80,
+    });
+    const raw = String(output);
+    expect(raw.length).toBeLessThanOrEqual(80);
+    const parsed = JSON.parse(raw) as { reasoning: string; content?: string };
+    expect(parsed.content).toBeUndefined();
+    expect(parsed.reasoning).toMatch(/^r+…/);
+    expect(meta(root).truncated).toBe(true);
+  });
+
+  it('counts JSON escaping, control characters, surrogate pairs and truncation markers against maxChars', () => {
+    const tricky = '😀"\\\n\t\u0000\uD800'.repeat(40);
+    for (const maxChars of [180, 90, 55, 40, 31, 30, 29]) {
+      const {
+        spans: result,
+        root,
+        output,
+      } = reasoningStep([{ text: tricky }], tricky, {
+        ...on,
+        maxChars,
+      });
+      const raw = String(output);
+      expect(raw.length).toBeLessThanOrEqual(maxChars);
+      const parsed = JSON.parse(raw) as { content: string; reasoning: string };
+      expect(parsed.content).toBeTypeOf('string');
+      expect(parsed.reasoning).toBeTypeOf('string');
+      expect(meta(root).truncated).toBe(true);
+      const body = ProtobufTraceSerializer.serializeRequest(result)!;
+      const surrogateBytes = body.findIndex((b, i) => b === 0xed && (body[i + 1]! & 0xe0) === 0xa0);
+      expect(surrogateBytes).toBe(-1);
+    }
+
+    const pairs = '😀'.repeat(40);
+    for (const maxChars of [80, 50, 35, 34]) {
+      const { output } = reasoningStep([{ text: pairs }], pairs, { ...on, maxChars });
+      const raw = String(output);
+      expect(raw.length).toBeLessThanOrEqual(maxChars);
+      const parsed = JSON.parse(raw) as { content: string; reasoning: string };
+      expect(parsed.content).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(parsed.reasoning).not.toMatch(/[\uD800-\uDFFF]/u);
+    }
+
+    const quotesOnly = '"line\n"'.repeat(50);
+    const { root, output } = reasoningStep([{ text: quotesOnly }], 'short "quote"\n', {
+      ...on,
+      maxChars: 100,
+    });
+    const raw = String(output);
+    expect(raw.length).toBeLessThanOrEqual(100);
+    const parsed = JSON.parse(raw) as { content: string; reasoning: string };
+    expect(parsed.content).toBe('short "quote"\n');
+    expect(parsed.reasoning).toMatch(/^"line\n"/);
+    expect(meta(root).truncated).toBe(true);
+  });
+
+  it('omits output and sets truncated when maxChars is smaller than the JSON wrapper', () => {
+    const both = reasoningStep([{ text: 'thinking' }], 'answer', { ...on, maxChars: 28 });
+    expect(both.output).toBeUndefined();
+    expect(meta(both.root).truncated).toBe(true);
+
+    const only = reasoningStep([{ text: 'thinking' }], undefined, { ...on, maxChars: 15 });
+    expect(only.output).toBeUndefined();
+    expect(meta(only.root).truncated).toBe(true);
+  });
+});

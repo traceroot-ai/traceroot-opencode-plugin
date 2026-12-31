@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Turn, TurnAssembler } from '../src/turns.js';
+import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from '../src/turns.js';
 import { Events } from './helpers.js';
 
 function run(events: ReturnType<Events['readTurn']>, assembler = new TurnAssembler()): Turn[] {
@@ -234,5 +234,26 @@ describe('TurnAssembler', () => {
     expect(
       a.handle({ id: 'x', created: 1, type: 'session.execution.succeeded', data: {} }),
     ).toBeUndefined();
+  });
+
+  it('subscribes to session.reasoning.ended and collects non-empty reasoning parts by ordinal', () => {
+    expect(SUBSCRIBED_TYPES).toContain('session.reasoning.ended');
+    const e = new Events();
+    const [turn] = run([
+      e.started(),
+      e.stepStarted('m'),
+      e.reasoning('m', 'second thought', 2),
+      e.reasoning('m', '', 1),
+      e.reasoning('m', 'first thought', 0),
+      e.text('m', 'answer'),
+      e.stepEnded('m'),
+      e.succeeded(),
+    ]);
+    expect(turn!.steps.get('m')!.reasoning).toEqual(
+      new Map([
+        [2, 'second thought'],
+        [0, 'first thought'],
+      ]),
+    );
   });
 });

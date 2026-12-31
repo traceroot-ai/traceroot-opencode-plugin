@@ -35,6 +35,7 @@ type Call = {
   /** The end last passed on, to pass a later change on once. */
   ended?: string;
   texts: Map<string, number>;
+  reasoning: Map<string, number>;
   tools: Map<string, 'called' | 'ended'>;
   /** Prompts that came after OpenCode sent this call's request, by part id. The call after it receives them. */
   later?: Map<string, string>;
@@ -301,7 +302,7 @@ export class V1Translator {
     let call = run.calls.get(id);
     if (!call) {
       if (completed !== undefined) return; // it belongs to the run before this one, which the user stopped
-      call = { id, info, opened: false, texts: new Map(), tools: new Map() };
+      call = { id, info, opened: false, texts: new Map(), reasoning: new Map(), tools: new Map() };
       run.calls.set(id, call);
       run.last = call;
       run.error = undefined;
@@ -364,6 +365,7 @@ export class V1Translator {
     if (!call || !id) return;
     if (part.type === 'step-start') this.open(s, call, emit);
     if (part.type === 'text') this.text(call, id, part, emit);
+    if (part.type === 'reasoning') this.reasoning(call, id, part, emit);
     if (part.type === 'tool') this.tool(s, call, part, emit);
   }
 
@@ -374,6 +376,17 @@ export class V1Translator {
     emit('session.text.ended', end, {
       assistantMessageID: call.id,
       ordinal: call.texts.get(id),
+      text: str(part.text),
+    });
+  }
+
+  private reasoning(call: Call, id: string, part: Data, emit: Emit): void {
+    if (!call.reasoning.has(id)) call.reasoning.set(id, call.reasoning.size);
+    const end = num(asData(part.time).end);
+    if (end === undefined) return;
+    emit('session.reasoning.ended', end, {
+      assistantMessageID: call.id,
+      ordinal: call.reasoning.get(id),
       text: str(part.text),
     });
   }

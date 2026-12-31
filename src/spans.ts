@@ -25,11 +25,13 @@ const scope = { name: PLUGIN_NAME, version: PLUGIN_VERSION };
 
 const hrTime = (ms: number): HrTime => [Math.floor(ms / 1000), Math.round((ms % 1000) * 1e6)];
 
+const marker = (dropped: number): string => `…[truncated ${dropped} chars]`;
+
 /** Cuts `text` to `max` characters, never inside a surrogate pair, and reports whether it did. */
 function cut(text: string, max: number): [string, boolean] {
   if (text.length <= max) return [text, false];
   const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
-  return [`${text.slice(0, end)}…[truncated ${text.length - end} chars]`, true];
+  return [text.slice(0, end) + marker(text.length - end), true];
 }
 
 const asText = (value: unknown): string =>
@@ -159,7 +161,9 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
 
   for (const step of steps) {
     agent ??= step.agent;
-    const text = stepText(step);
+    const reasoning = content && joinedParts(step.reasoning);
+    const text =
+      reasoning && ![...step.texts.values()].some(Boolean) ? undefined : joinedParts(step.texts);
     if (text) lastText = text;
     const stepSpanId = spanIdFor(`${turn.sessionID}:step:${step.id}`);
     // What this call received that the one before it did not: the tool results of the step
@@ -169,7 +173,11 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
       previousResults && prompt !== undefined
         ? { tool_results: previousResults, prompt }
         : (previousResults ?? prompt);
-    drafts.push(llmDraft(step, stepSpanId, rootId, input, text));
+    const [output, wasCut] = reasoning
+      ? reasoningOutput(text, reasoning, settings.maxChars)
+      : [text, false];
+    truncated ||= wasCut;
+    drafts.push(llmDraft(step, stepSpanId, rootId, input, output));
 
     const tools = (toolsByStep.get(step.id) ?? []).sort((a, b) => a.startedAt - b.startedAt);
     for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));
@@ -298,9 +306,51 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
   return [root, ...drafts].map((d) => readable(traceId, d));
 }
 
-function stepText(step: Step): string | undefined {
-  if (step.texts.size === 0) return undefined;
-  return [...step.texts.entries()]
+const escapedLength = (text: string): number => JSON.stringify(text).length - 2;
+
+/** Fits an oversized string inside its JSON quotes, including the marker. */
+function clipJsonString(text: string, room: number): string {
+  if (!room) return '';
+  const limit = room - marker(text.length).length;
+  let used = 0;
+  let end = 0;
+  let marked = 0;
+  for (const ch of text) {
+    used += escapedLength(ch);
+    if (used >= room) break;
+    end += ch.length;
+    if (used <= limit) marked = end;
+  }
+  return marked ? cut(text, marked)[0] : text.slice(0, end) + '…';
+}
+
+function reasoningOutput(
+  text: string | undefined,
+  reasoning: string,
+  max: number,
+): [string | undefined, boolean] {
+  const output = { content: text || undefined, reasoning };
+  const room = max - JSON.stringify({ content: text ? '' : undefined, reasoning: '' }).length;
+  if (room < 0) return [undefined, true];
+  const size = (s: string) => (s.length > room ? room + 1 : escapedLength(s));
+  const answer = size(text ?? '');
+  const thought = size(reasoning);
+  if (answer + thought <= room) return [JSON.stringify(output), false];
+
+  if (!text || (answer <= thought && answer <= room)) {
+    output.reasoning = clipJsonString(reasoning, room - answer);
+  } else if (thought <= room) {
+    output.content = clipJsonString(text, room - thought);
+  } else {
+    output.reasoning = clipJsonString(reasoning, Math.floor(room / 2));
+    output.content = clipJsonString(text, room - escapedLength(output.reasoning));
+  }
+  return [JSON.stringify(output), true];
+}
+
+function joinedParts(parts: Map<number, string>): string | undefined {
+  if (parts.size === 0) return undefined;
+  return [...parts.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, t]) => t)
     .join('\n');
