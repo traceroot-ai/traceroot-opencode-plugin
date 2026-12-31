@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Turn, TurnAssembler } from '../src/turns.js';
+import { SUBSCRIBED_TYPES, type Turn, TurnAssembler } from '../src/turns.js';
 import { Events } from './helpers.js';
 
 function run(events: ReturnType<Events['readTurn']>, assembler = new TurnAssembler()): Turn[] {
@@ -225,6 +225,21 @@ describe('TurnAssembler', () => {
     const step = a.handle(e.succeeded())!.steps.get('m')!;
     expect(step.endedAt).toBeDefined();
     expect(step.tokens?.output).toBe(6);
+  });
+
+  it('subscribes to compactions but never opens a turn for one, even at startup', () => {
+    const e = new Events();
+    const a = new TurnAssembler();
+    for (const event of [
+      e.compactionStarted(),
+      e.compactionEnded('summary'),
+      e.compactionStarted('manual'),
+      e.compactionFailed('failed'),
+    ]) {
+      expect(SUBSCRIBED_TYPES).toContain(event.type);
+      expect(a.handle(event, true)).toBeUndefined();
+      expect(a.openTurns()).toEqual([]);
+    }
   });
 
   it('ignores events outside an execution and events without a session', () => {

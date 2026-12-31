@@ -160,8 +160,12 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
   for (const step of steps) {
     agent ??= step.agent;
     const text = stepText(step);
-    if (text) lastText = text;
     const stepSpanId = spanIdFor(`${turn.sessionID}:step:${step.id}`);
+    if (step.compaction) {
+      drafts.push(llmDraft(step, stepSpanId, rootId, undefined, text));
+      continue;
+    }
+    if (text) lastText = text;
     // What this call received that the one before it did not: the tool results of the step
     // before, and the prompts delivered since then.
     const prompt = joinPrompts(step.prompts);
@@ -222,11 +226,13 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
         variant: step.model?.variant,
         agent: step.agent,
         retries: step.retries || undefined,
+        compaction: step.compaction,
+        reason: step.reason,
         finished: finished ? undefined : false,
       }),
     );
     return {
-      name: step.model?.id ?? 'model call',
+      name: step.model?.id ?? (step.compaction ? 'compaction' : 'model call'),
       spanId,
       parentSpanId: parent,
       start: step.startedAt,

@@ -279,6 +279,122 @@ describe('buildSpans', () => {
   });
 });
 
+describe('OpenCode 2 compaction', () => {
+  it('traces the summary and its usage between model calls under the turn root', () => {
+    const e = new Events().at(1_000);
+    const t = turnOf([
+      e.started(),
+      e.stepStarted('a', 'first'),
+      e.toolInput('a', 'c', 'read'),
+      e.toolCalled('a', 'c', {}),
+      e.toolSuccess('a', 'c', 'notes'),
+      e.stepEnded('a'),
+      e.enqueued('q', 'continue'),
+      e.delivered('q'),
+      e.at(1_990).compactionStarted(),
+      e.at(2_990).compactionEnded('summary'),
+      e.stepStarted('b', 'second'),
+      e.stepEnded('b'),
+      e.succeeded(),
+    ]);
+    const spans = buildSpans(t, { settings: on, hostVersion: '2.5.0' });
+    const calls = byType(spans, 'LLM');
+    expect(calls.map((s) => s.name)).toEqual(['first', 'summary-model', 'second']);
+    const summary = calls[1]!;
+    expect(summary.parentSpanContext?.spanId).toBe(spans[0]!.spanContext().spanId);
+    expect(summary.startTime).toEqual([2, 0]);
+    expect(summary.endTime).toEqual([3, 0]);
+    expect(summary.status.code).toBe(SpanStatusCode.OK);
+    expect(meta(summary)).toEqual({ compaction: true, reason: 'auto', provider: 'openai' });
+    expect(summary.attributes).toMatchObject({
+      'traceroot.llm.model': 'summary-model',
+      'gen_ai.system': 'openai',
+      'gen_ai.usage.input_tokens': 101,
+      'gen_ai.usage.output_tokens': 10,
+      'gen_ai.usage.reasoning_tokens': 3,
+      'gen_ai.usage.cache_read.input_tokens': 20,
+      'gen_ai.usage.cache_creation.input_tokens': 4,
+      'traceroot.llm.usage.input_is_net': true,
+      'traceroot.span.output': 'summary',
+    });
+    expect(Object.keys(summary.attributes).some((key) => key.includes('cost'))).toBe(false);
+    expect(summary.attributes['traceroot.span.input']).toBeUndefined();
+    expect(JSON.parse(String(calls[2]!.attributes['traceroot.span.input']))).toEqual({
+      prompt: 'continue',
+      tool_results: [{ tool: 'read', output: 'notes' }],
+    });
+  });
+
+  it('reports a failed compaction and hides both error and summary text with content off', () => {
+    const e = new Events();
+    const t = turnOf([
+      e.started(),
+      e.compactionStarted('manual'),
+      e.compactionFailed('SECRET error'),
+      e.compactionStarted(),
+      e.compactionEnded('SECRET summary'),
+      e.succeeded(),
+    ]);
+    const [root, failed, done] = buildSpans(t, { settings: on, hostVersion: '2.5.0' });
+    expect(root!.status.code).toBe(SpanStatusCode.OK);
+    expect(failed!.status).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: 'APIError (HTTP 400): SECRET error',
+    });
+    expect(failed!.events).toMatchObject([
+      { name: 'exception', attributes: { 'exception.type': 'APIError' } },
+    ]);
+    expect(meta(failed!)).toEqual({ compaction: true, reason: 'manual' });
+    expect(failed!.attributes['gen_ai.usage.input_tokens']).toBe(50);
+    expect(failed!.spanContext().spanId).not.toBe(done!.spanContext().spanId);
+    expect(done!.attributes['traceroot.span.output']).toBe('SECRET summary');
+    const quiet = buildSpans(t, { settings: off, hostVersion: '2.5.0' });
+    expect(quiet[1]!.status.message).toBe('APIError (HTTP 400)');
+    expect(quiet[2]!.attributes['gen_ai.usage.input_tokens']).toBe(101);
+    expect(JSON.stringify(quiet.map((s) => [s.attributes, s.status, s.events]))).not.toContain(
+      'SECRET',
+    );
+  });
+
+  it('keeps usage when the start was missed and cuts the summary only on its own span', () => {
+    const e = new Events();
+    const t = turnOf([
+      e.started(),
+      e.stepStarted('a'),
+      e.text('a', 'answer'),
+      e.stepEnded('a'),
+      e.compactionEnded('summary text'),
+      e.succeeded(),
+    ]);
+    const [root, , summary] = buildSpans(t, {
+      settings: { ...on, maxChars: 7 },
+      hostVersion: '2.5.0',
+    });
+    expect(summary?.attributes['gen_ai.usage.input_tokens']).toBe(101);
+    expect(summary!.startTime).toEqual(summary!.endTime);
+    expect(summary!.attributes['traceroot.span.output']).toBe('summary…[truncated 5 chars]');
+    expect(meta(root!).truncated).toBe(true);
+    expect(root!.attributes['traceroot.span.output']).toBe('answer');
+  });
+
+  it('ends an unfinished compaction with its turn even when the model is unknown', () => {
+    const e = new Events();
+    for (const interrupted of [true, false]) {
+      const t = turnOf([
+        e.started(),
+        e.compactionStarted(),
+        interrupted ? e.interrupted('user') : e.succeeded(),
+      ]);
+      const [root, call] = buildSpans(t, { settings: on, hostVersion: '2.5.0' });
+      expect(call!.name).toBe('compaction');
+      expect(call!.endTime).toEqual(root!.endTime);
+      expect(meta(call!)).toEqual({ compaction: true, reason: 'auto', finished: false });
+      expect(call!.status.code).toBe(interrupted ? SpanStatusCode.ERROR : SpanStatusCode.UNSET);
+      expect(call!.attributes['gen_ai.usage.input_tokens']).toBeUndefined();
+    }
+  });
+});
+
 describe('status', () => {
   it('marks a failed tool ERROR but keeps the root OK when the execution succeeded', () => {
     const e = new Events('ses_s');

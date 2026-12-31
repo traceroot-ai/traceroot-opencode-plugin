@@ -88,6 +88,26 @@ export class Events {
       error: { type: 'APIError', message, status: 529 },
     });
   }
+  compactionStarted(reason = 'auto') {
+    return this.ev('session.compaction.started', { reason });
+  }
+  compactionEnded(text: string) {
+    return this.ev('session.compaction.ended', {
+      reason: 'auto',
+      model: { id: 'summary-model', providerID: 'openai' },
+      text,
+      cost: 0.02,
+      tokens: { input: 101, output: 7, reasoning: 3, cache: { read: 20, write: 4 } },
+    });
+  }
+  compactionFailed(message: string) {
+    return this.ev('session.compaction.failed', {
+      reason: 'manual',
+      error: { type: 'APIError', message, status: 400 },
+      cost: 0.01,
+      tokens: { input: 50, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+  }
   retry(msg: string, attempt = 1) {
     return this.ev('session.retry.scheduled', {
       assistantMessageID: msg,

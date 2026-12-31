@@ -27,6 +27,8 @@ export type Step = {
   retries: number;
   /** Prompts delivered since the step before this one started: the new input this model call received. */
   prompts: string[];
+  compaction?: boolean;
+  reason?: string;
 };
 
 export type ToolCall = {
@@ -55,6 +57,8 @@ export type Turn = {
   startedAt: number;
   prompts: string[];
   steps: Map<string, Step>;
+  /** The running compaction in steps. Its events have no assistant message id. */
+  runningCompaction?: Step;
   /** By step and call id: a provider can reuse a call id in a later step. */
   tools: Map<string, ToolCall>;
   terminal?: Terminal;
@@ -76,6 +80,9 @@ export const SUBSCRIBED_TYPES = [
   'session.execution.succeeded',
   'session.execution.failed',
   'session.execution.interrupted',
+  'session.compaction.started',
+  'session.compaction.ended',
+  'session.compaction.failed',
   'session.step.started',
   'session.step.ended',
   'session.step.failed',
@@ -117,6 +124,13 @@ const num = (v: unknown): number | undefined =>
 function hostError(v: unknown): HostError {
   const e = asData(v);
   return { type: str(e.type) ?? 'Error', message: str(e.message) ?? '', status: num(e.status) };
+}
+
+function modelRef(v: unknown): ModelRef | undefined {
+  const model = asData(v);
+  const id = str(model.id);
+  if (!id) return undefined;
+  return { id, providerID: str(model.providerID) ?? '', variant: str(model.variant) };
 }
 
 function tokens(v: unknown): TokenUsage | undefined {
@@ -227,16 +241,37 @@ export class TurnAssembler {
     const toolKey = stepId && str(data.id) ? `${stepId}:${str(data.id)}` : undefined;
 
     switch (event.type) {
+      case 'session.compaction.started':
+      case 'session.compaction.ended':
+      case 'session.compaction.failed': {
+        const starting = event.type === 'session.compaction.started';
+        if (starting || !turn.runningCompaction) {
+          const step: Step = {
+            id: `compaction:${keyOf(event)}`,
+            startedAt: at,
+            compaction: true,
+            reason: str(data.reason),
+            texts: new Map(),
+            retries: 0,
+            prompts: [],
+          };
+          turn.steps.set(step.id, step);
+          turn.runningCompaction = step;
+        }
+        if (starting) return undefined;
+        const step = turn.runningCompaction;
+        turn.runningCompaction = undefined;
+        step.endedAt = at;
+        step.model = modelRef(data.model);
+        step.tokens = tokens(data.tokens);
+        if (event.type === 'session.compaction.failed') step.error = hostError(data.error);
+        const text = str(data.text);
+        if (text !== undefined) step.texts.set(0, text);
+        return undefined;
+      }
       case 'session.step.started': {
         if (!stepId) return undefined;
-        const model = asData(data.model);
-        const ref = str(model.id)
-          ? {
-              id: str(model.id)!,
-              providerID: str(model.providerID) ?? '',
-              variant: str(model.variant),
-            }
-          : undefined;
+        const ref = modelRef(data.model);
         const known = turn.steps.get(stepId);
         if (known) {
           // A retry before any output starts the same step again: it keeps its first start and
