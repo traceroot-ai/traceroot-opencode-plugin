@@ -8,5 +8,5 @@
     "sourceMap": false
   },
   "include": ["src"],
-  "exclude": ["src/host-check.ts"]
+  "exclude": ["src/host-check.ts", "src/event-check.ts"]
 }
