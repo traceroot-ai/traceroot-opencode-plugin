@@ -27,9 +27,15 @@ importers:
       '@opencode-ai/plugin':
         specifier: 1.19.6
         version: 1.19.6
+      '@opencode-ai/sdk':
+        specifier: 1.19.6
+        version: 1.19.6
       '@opencode/plugin':
         specifier: 2.5.0
         version: 2.5.0(redis@6.4.0(@opentelemetry/api@1.9.1))(vite@8.4.2(@types/node@22.20.7)(yaml@2.9.1))
+      '@opencode/schema':
+        specifier: 2.5.0
+        version: 2.5.0
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.7
