@@ -54,6 +54,11 @@ export type Turn = {
   key: string;
   startedAt: number;
   prompts: string[];
+  /**
+   * Indexes into prompts that no model call of this turn received: a subtask command's prompt,
+   * which its subagent received. They are the turn's prompt on the root only.
+   */
+  rootOnly?: Set<number>;
   steps: Map<string, Step>;
   /** By step and call id: a provider can reuse a call id in a later step. */
   tools: Map<string, ToolCall>;
@@ -94,7 +99,9 @@ type SessionState = {
    * ended, or the session moved and ran in a directory whose settings are not known.
    */
   notResumed?: boolean;
-  inbox: Map<string, string>;
+  inbox: Map<string, { text: string; rootOnly?: boolean }>;
+  /** How many of the open turn's prompts earlier steps have already been given. */
+  assigned: number;
   /** Tool names seen before their call event, by step and call id. */
   toolNames: Map<string, string>;
   /** Events seen for this session, and that count and the end of its open execution's last interim version. */
@@ -152,7 +159,7 @@ export class TurnAssembler {
     let s = this.sessions.get(id);
     if (!s) {
       if (this.sessions.size >= MAX_SESSIONS) this.evictIdle();
-      s = { inbox: new Map(), toolNames: new Map(), events: 0 };
+      s = { inbox: new Map(), toolNames: new Map(), events: 0, assigned: 0 };
       this.sessions.set(id, s);
     }
     return s;
@@ -187,17 +194,20 @@ export class TurnAssembler {
         const text = str(payload.text);
         if (inboxID && text !== undefined) {
           if (s.inbox.size >= MAX_INBOX) s.inbox.delete(s.inbox.keys().next().value as string);
-          s.inbox.set(inboxID, text);
+          s.inbox.set(inboxID, { text, rootOnly: payload.subtask === true || undefined });
         }
         return undefined;
       }
       case 'session.inbox.delivered': {
         const inboxID = str(data.inboxID);
-        const text = inboxID ? s.inbox.get(inboxID) : undefined;
+        const entry = inboxID ? s.inbox.get(inboxID) : undefined;
         if (inboxID) s.inbox.delete(inboxID);
         // OpenCode delivers prompts only inside an execution. Without an open turn, this one's start
         // was missed (tracing was turned on while it ran), so it is not captured, nor is its prompt.
-        if (text !== undefined) turn?.prompts.push(text);
+        if (entry !== undefined && turn) {
+          if (entry.rootOnly) (turn.rootOnly ??= new Set()).add(turn.prompts.length);
+          turn.prompts.push(entry.text);
+        }
         return undefined;
       }
       case 'session.execution.started': {
@@ -254,8 +264,12 @@ export class TurnAssembler {
           }
           return undefined;
         }
-        let given = 0;
-        for (const s of turn.steps.values()) given += s.prompts.length;
+        // The prompts delivered since the step before this one started, except the root-only
+        // ones (a subtask command's prompt), which no model call received.
+        const prompts = turn.prompts
+          .slice(s.assigned)
+          .filter((_, i) => !turn.rootOnly?.has(s.assigned + i));
+        s.assigned = turn.prompts.length;
         turn.steps.set(stepId, {
           id: stepId,
           startedAt: num(data.started) ?? at,
@@ -263,7 +277,7 @@ export class TurnAssembler {
           agent: str(data.agent),
           texts: new Map(),
           retries: 0,
-          prompts: turn.prompts.slice(given),
+          prompts,
         });
         return undefined;
       }
@@ -347,6 +361,7 @@ export class TurnAssembler {
   }
 
   private open(s: SessionState, sessionID: string, key: string, startedAt: number): Turn {
+    s.assigned = 0;
     s.open = { sessionID, key, startedAt, prompts: [], steps: new Map(), tools: new Map() };
     return s.open;
   }

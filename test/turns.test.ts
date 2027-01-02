@@ -25,6 +25,23 @@ describe('TurnAssembler', () => {
     expect(turn!.terminal?.kind).toBe('succeeded');
   });
 
+  it("keeps a subtask command's prompt on the turn but out of the model calls", () => {
+    // The prompt was given to the command's subagent, not to a model call of this turn.
+    const e = new Events();
+    const enqueued = e.enqueued('m', 'review');
+    (enqueued.data as { item: { payload: Record<string, unknown> } }).item.payload.subtask = true;
+    const [turn] = run([
+      enqueued,
+      e.started(),
+      e.delivered('m'),
+      e.stepStarted('s'),
+      e.stepEnded('s'),
+      e.succeeded(),
+    ]);
+    expect(turn!.prompts).toEqual(['review']);
+    expect(turn!.steps.get('s')!.prompts).toEqual([]);
+  });
+
   it('keys a turn by the durable sequence of execution.started', () => {
     const e = new Events();
     const a = new TurnAssembler();
