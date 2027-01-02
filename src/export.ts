@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import type { Destination } from './config.js';
@@ -50,7 +51,10 @@ export const DEFAULT_LIMITS: SenderLimits = {
   maxQueuedBytes: 32 * 1024 * 1024,
 };
 
-type Batch = { body: Uint8Array; accepted: boolean };
+/** Bodies larger than this are gzip-compressed (issue #9); smaller ones are not worth it. */
+export const GZIP_MIN_BYTES = 1024;
+
+type Batch = { body: Uint8Array; compressed: boolean; accepted: boolean };
 type Job = {
   traceId: string;
   destination: Destination;
@@ -79,6 +83,8 @@ export class Sender {
   private pause?: AbortController;
   /** Calls of flush() in progress; each is resolved as soon as nothing is left to send right now. */
   private readonly waiting = new Set<() => void>();
+  /** A 400 for a compressed body is logged as an encoding problem only once. */
+  private encodingLogged = false;
 
   constructor(
     private readonly log: Logger,
@@ -93,17 +99,37 @@ export class Sender {
   enqueue(destination: Destination, traceId: string, spans: ReadableSpan[]): boolean {
     if (spans.length === 0) return false;
     const batches: Batch[] = [];
+    // Compression happens here, once per request at enqueue time, so retries
+    // resend the exact same (possibly compressed) body.
+    const pushGroup = (group: ReadableSpan[]): boolean => {
+      const raw = ProtobufTraceSerializer.serializeRequest(group);
+      if (!raw) return false;
+      if (raw.byteLength > GZIP_MIN_BYTES) {
+        const gzipped = gzipSync(raw);
+        if (gzipped.byteLength <= this.limits.maxRequestBytes) {
+          batches.push({ body: gzipped, compressed: true, accepted: false });
+          return true;
+        }
+        // The compressed body alone would exceed the request limit: split
+        // further so both the compressed and the decompressed size stay
+        // within maxRequestBytes (splitBySize already bounds the latter).
+        if (group.length > 1) {
+          const half = Math.ceil(group.length / 2);
+          return pushGroup(group.slice(0, half)) && pushGroup(group.slice(half));
+        }
+      }
+      batches.push({ body: raw, compressed: false, accepted: false });
+      return true;
+    };
     for (const group of splitBySize(
       spans,
       this.limits.maxRequestBytes,
       this.limits.maxSpansPerRequest,
     )) {
-      const body = ProtobufTraceSerializer.serializeRequest(group);
-      if (!body) {
+      if (!pushGroup(group)) {
         this.log.warn('serialize', `could not serialize trace ${traceId}; it was not sent`);
         return false;
       }
-      batches.push({ body, accepted: false });
     }
     const earlier = this.queue.find((job) => job.traceId === traceId && job !== this.sending);
     if (earlier) this.remove(earlier);
@@ -217,7 +243,7 @@ export class Sender {
   private async attempt(job: Job): Promise<Outcome> {
     job.attempts += 1;
     const url = `${job.destination.hostUrl}/api/v1/public/traces`;
-    const headers = {
+    const baseHeaders = {
       'Content-Type': 'application/x-protobuf',
       Authorization: `Bearer ${job.destination.apiKey}`,
       'x-traceroot-sdk-name': PLUGIN_NAME,
@@ -225,6 +251,9 @@ export class Sender {
     };
     for (const batch of job.batches) {
       if (batch.accepted) continue;
+      const headers = batch.compressed
+        ? { ...baseHeaders, 'Content-Encoding': 'gzip' }
+        : baseHeaders;
       let status: number;
       try {
         status = await this.transport(url, {
@@ -256,6 +285,16 @@ export class Sender {
           'redirect',
           `traceroot answered with a redirect (HTTP ${status}), which is not followed: set the host URL to the traceroot API address, for example its https:// address. Trace ${job.traceId} was dropped`,
         );
+        return 'rejected';
+      }
+      if (status === 400 && batch.compressed) {
+        if (!this.encodingLogged) {
+          this.encodingLogged = true;
+          this.log.warn(
+            'encoding',
+            `traceroot answered HTTP 400 for the gzip-compressed body of trace ${job.traceId}; it was dropped`,
+          );
+        }
         return 'rejected';
       }
       this.log.warn(

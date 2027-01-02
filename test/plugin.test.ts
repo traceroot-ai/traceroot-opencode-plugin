@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostContext, HostEvent } from '../src/host.js';
 import { PLUGIN_VERSION } from '../src/version.js';
@@ -44,7 +45,9 @@ describe('plugin entry', () => {
     e.stepStarted('s'),
   ];
   const isComplete = (body: Uint8Array) =>
-    !Buffer.from(body).includes(Buffer.from('interrupted: shutdown'));
+    !(body[0] === 0x1f && body[1] === 0x8b ? gunzipSync(body) : Buffer.from(body)).includes(
+      Buffer.from('interrupted: shutdown'),
+    );
 
   beforeEach(() => {
     process.env = {

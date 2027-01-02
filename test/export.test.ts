@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LIMITS, Sender, type SenderLimits, type Transport } from '../src/export.js';
@@ -27,9 +28,12 @@ function logger() {
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const settle = () => pause(60);
+/** The body as sent on the wire decompressed: gzip bodies start with 1f 8b. */
+const plainBody = (body: Uint8Array): Buffer =>
+  body[0] === 0x1f && body[1] === 0x8b ? gunzipSync(body) : Buffer.from(body);
 /** The session id a request body carries. */
 const turnOf = (body: Uint8Array) =>
-  /session_id[^s]*(s[0-9])/.exec(Buffer.from(body).toString('latin1'))?.[1] ?? '?';
+  /session_id[^s]*(s[0-9])/.exec(plainBody(body).toString('latin1'))?.[1] ?? '?';
 
 describe('Sender', () => {
   it('posts protobuf with the bearer key and counts a 2xx as delivered', async () => {
@@ -138,7 +142,8 @@ describe('Sender', () => {
 
   it('drops only as many turns as the size limit needs', () => {
     const spans = spansFor('s1');
-    const bytes = ProtobufTraceSerializer.serializeRequest(spans)!.length;
+    // Queue accounting uses the size actually sent, i.e. the gzipped body.
+    const bytes = gzipSync(ProtobufTraceSerializer.serializeRequest(spans)!).length;
     const sender = new Sender(logger().log, () => new Promise(() => {}), {
       ...fast,
       maxQueuedBytes: 3 * bytes,
@@ -211,7 +216,7 @@ describe('Sender', () => {
     let status = 503;
     const sender = new Sender(
       logger().log,
-      async (_url, init) => (sizes.push(init.body.byteLength), status),
+      async (_url, init) => (sizes.push(plainBody(init.body).byteLength), status),
       fast,
     );
     const complete = spansFor('s1');
@@ -223,6 +228,69 @@ describe('Sender', () => {
     expect(sender.pending).toBe(0);
     expect(sizes).toHaveLength(2);
     expect(sizes[1]).toBeGreaterThan(sizes[0]! * 2);
+  });
+});
+
+describe('Sender gzip compression (issue #9)', () => {
+  const largeSpans = () => Array.from({ length: 30 }, () => spansFor('s1')).flat();
+
+  it('sends a large turn gzip-compressed and it decompresses to the same protobuf', async () => {
+    const spans = largeSpans();
+    const raw = ProtobufTraceSerializer.serializeRequest(spans)!;
+    expect(raw.byteLength).toBeGreaterThan(1024);
+    const calls: Array<{ headers: Record<string, string>; body: Uint8Array }> = [];
+    const sender = new Sender(
+      logger().log,
+      async (_url, init) => (calls.push({ headers: init.headers, body: init.body }), 200),
+      fast,
+    );
+    sender.enqueue(destination, 't1', spans);
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers['Content-Encoding']).toBe('gzip');
+    expect(calls[0]!.body.byteLength).toBeLessThan(raw.byteLength);
+    expect(Buffer.from(gunzipSync(calls[0]!.body))).toEqual(Buffer.from(raw));
+    expect(sender.pending).toBe(0);
+  });
+
+  it('sends a small turn uncompressed without a Content-Encoding header', async () => {
+    const calls: Array<{ headers: Record<string, string> }> = [];
+    const sender = new Sender(
+      logger().log,
+      async (_url, init) => (calls.push({ headers: init.headers }), 200),
+      fast,
+    );
+    sender.enqueue(destination, 't1', spansFor('s1').slice(0, 1));
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers['Content-Encoding']).toBeUndefined();
+  });
+
+  it('retries resend the same compressed body, compressed once at enqueue time', async () => {
+    const bodies: Uint8Array[] = [];
+    let n = 0;
+    const sender = new Sender(
+      logger().log,
+      async (_url, init) => (bodies.push(init.body), ++n === 1 ? 503 : 200),
+      fast,
+    );
+    sender.enqueue(destination, 't1', largeSpans());
+    await settle();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+  });
+
+  it('logs a 400 for a compressed body as an encoding problem once, without the key', async () => {
+    const { log, lines } = logger();
+    const sender = new Sender(log, async () => 400, fast);
+    sender.enqueue(destination, 't1', largeSpans());
+    await settle();
+    sender.enqueue(destination, 't2', largeSpans());
+    await settle();
+    const text = lines.join('\n');
+    expect(text.match(/gzip-compressed body/g)).toHaveLength(1);
+    expect(text).not.toContain('secret-key');
+    expect(sender.pending).toBe(0);
   });
 });
 
