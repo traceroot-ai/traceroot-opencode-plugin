@@ -343,8 +343,10 @@ describe('Capture', () => {
       expect(sender.sent).toHaveLength(2);
     });
 
-    it('does not complete a turn that was running while the plugin was away for more than a second', async () => {
-      // Its end may have been missed, and nothing tells its later events from the next turn's.
+    it('completes a turn that kept running while the plugin was away, even for more than a second', async () => {
+      // A slow reload (for example OpenCode installing a changed plugin version) misses no event:
+      // the durable sequence of the first event after the gap continues the running turn's, so the
+      // turn is kept and marked as it ended, not interrupted.
       async function completedAfter(awayMs: number) {
         let now = 1_800_000_010_000;
         const { sender, capture } = setup(() => now);
@@ -358,7 +360,58 @@ describe('Capture', () => {
         return sender.sent.map((s) => statusOf(s.spans));
       }
       expect(await completedAfter(1_000)).toEqual(['interrupted: shutdown', undefined]);
-      expect(await completedAfter(1_001)).toEqual(['interrupted: shutdown']);
+      expect(await completedAfter(1_001)).toEqual(['interrupted: shutdown', undefined]);
+      expect(await completedAfter(20_000)).toEqual(['interrupted: shutdown', undefined]);
+    });
+
+    it('drops a turn whose events were missed during a long gap, logs it, and keeps the next turn apart', async () => {
+      let now = 1_800_000_010_000;
+      const lines: string[] = [];
+      const sender = new RecordingSender();
+      const capture = new Capture(env, new Logger((l) => lines.push(l)), sender, () => now);
+      const clean = capture.register(fakeContext('/a').context);
+      const e = new Events('ses_missed', '/a');
+      for (const ev of opening(e)) capture.handle(ev);
+      await clean();
+      // While nothing listened, the turn ended and its last events were never delivered.
+      e.text('s', 'lost');
+      e.stepEnded('s');
+      e.succeeded();
+      now += 5_000;
+      capture.register(fakeContext('/a').context);
+      for (const ev of e.readTurn('next', 'm2', 's2')) capture.handle(ev);
+      // Only the interim interrupted version of the first turn, then the next turn complete:
+      // the dropped turn never absorbs the next turn's events.
+      expect(sender.sent.map((s) => statusOf(s.spans))).toEqual([
+        'interrupted: shutdown',
+        undefined,
+      ]);
+      expect(outputOf(sender.sent[1]!.spans)).toBe('The file says hello.');
+      expect(lines.filter((l) => l.includes('dropped'))).toHaveLength(1);
+      expect(lines.join('\n')).toContain('ses_missed');
+    });
+
+    it('logs a dropped turn that is never sent, when another directory kept the plugin loaded with tracing off', async () => {
+      let now = 1_800_000_010_000;
+      const lines: string[] = [];
+      const sender = new RecordingSender();
+      const capture = new Capture(env, new Logger((l) => lines.push(l)), sender, () => now);
+      const cleanOther = capture.register(fakeContext('/b', { enabled: false }).context);
+      const clean = capture.register(fakeContext('/a').context);
+      const e = new Events('ses_elsewhere', '/a');
+      for (const ev of opening(e)) capture.handle(ev);
+      await clean();
+      e.succeeded();
+      e.started();
+      now += 5_000;
+      capture.register(fakeContext('/a').context);
+      for (const ev of [e.delivered('m3'), e.stepStarted('s2'), e.stepEnded('s2'), e.succeeded()])
+        capture.handle(ev);
+      await cleanOther();
+      // The turn was never sent (the cleanup was not the last one), but dropping it is logged.
+      expect(sender.sent).toHaveLength(0);
+      expect(lines.filter((l) => l.includes('dropped'))).toHaveLength(1);
+      expect(lines.join('\n')).toContain('ses_elsewhere');
     });
 
     describe("when the plugin is removed during a turn and added back during the session's next one", () => {

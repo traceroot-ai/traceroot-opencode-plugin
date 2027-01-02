@@ -23,6 +23,8 @@ export const RESUBSCRIBE_DELAY_MS = 250;
 /**
  * A reload subscribes again within milliseconds. When nothing has listened for longer, the ends of
  * running turns may have been missed, for example because the plugin was removed and added back.
+ * The running turns are not forgotten at once: the first event after the gap tells, by its durable
+ * sequence, whether anything was missed while the plugin was away.
  */
 const MAX_SILENCE_MS = 1_000;
 
@@ -78,6 +80,13 @@ export class Capture {
   private app: HostContext['app'] = { version: 'unknown' };
   /** When the last subscription closed. */
   private silentSince?: number;
+  /** The durable sequence of the last event handled per session, to tell a missed event from a kept turn. */
+  private readonly lastSeq = new Map<string, number>();
+  /**
+   * Sessions whose running turn was open when a silence longer than MAX_SILENCE_MS began. Whether
+   * the turn is kept or dropped is decided by the first event the session sends after the gap.
+   */
+  private readonly unheard = new Set<string>();
   /**
    * Directories the plugin has run in since OpenCode started. A running turn there whose start was
    * not seen is one that OpenCode resumed. Unset by endStartup().
@@ -149,7 +158,7 @@ export class Capture {
     const { endsTurns } = instance.context;
     if (endsTurns) this.release(instance);
     if (this.live === 0) {
-      this.forgetUnheardTurns();
+      this.markUnheardTurns();
       for (const turn of this.turns.openTurnsEndedAt(this.now())) this.export(turn);
     }
     if (this.live === 0 || endsTurns)
@@ -188,23 +197,61 @@ export class Capture {
     const place = this.places.get(key);
     if (!place) return;
     const settings = this.settingsFor(key);
-    this.forgetUnheardTurns();
+    this.markUnheardTurns();
     const listen =
       settings?.enabled === true ||
-      this.turns
-        .openTurns()
-        .some((turn) => turn.directories?.settings?.enabled && turn.directories.settled.has(key));
+      this.turns.openTurns().some(
+        (turn) =>
+          turn.directories?.settings?.enabled &&
+          turn.directories.settled.has(key) &&
+          // An unheard turn alone does not keep listening when tracing is off here now: whether
+          // it is still running is decided by its session's next event, not by subscribing.
+          !this.unheard.has(turn.sessionID),
+      );
     if (listen && !place.subscriber) this.subscribe(place);
     else if (!listen && place.subscriber) this.unsubscribe(place);
   }
 
   /**
-   * Forgets the running turns after a silence. Otherwise a turn whose end was missed would take the
-   * events of the session's next one. A version already sent stays as it is, marked interrupted.
+   * Marks the running turns as unheard after a silence. They are not forgotten yet: a slow reload
+   * (for example OpenCode installing a changed plugin version) misses no event, and such a turn is
+   * kept and traced to its end. resolveUnheard() decides from the first event after the gap.
+   * A version already sent stays as it is, marked interrupted.
    */
-  private forgetUnheardTurns(): void {
+  private markUnheardTurns(): void {
     if (this.silentSince === undefined || this.now() - this.silentSince <= MAX_SILENCE_MS) return;
-    this.turns.forgetOpenTurns();
+    this.silentSince = undefined;
+    for (const turn of this.turns.openTurns()) this.unheard.add(turn.sessionID);
+  }
+
+  /**
+   * Decides an unheard turn from the first event its session sends after the gap. When the event's
+   * durable sequence continues the last one handled, nothing was missed and the turn is the same
+   * one, so it is kept. Otherwise its end may have been missed, and it is dropped with one log
+   * line, so that it never takes the events of the session's next turn.
+   */
+  private resolveUnheard(sessionID: string, event: HostEvent): void {
+    if (!this.unheard.delete(sessionID)) return;
+    const last = this.lastSeq.get(sessionID);
+    const missed =
+      event.type === 'session.execution.started' ||
+      event.durable === undefined ||
+      last === undefined ||
+      event.durable.seq !== last + 1;
+    if (!missed || !this.turns.openTurn(sessionID)) return;
+    this.turns.forgetOpenTurn(sessionID);
+    this.log.warn(
+      'dropped-turn',
+      `dropped the running turn in session ${sessionID}: nothing listened for over a second and its end may have been missed`,
+    );
+  }
+
+  /** Records the durable sequence of a handled event, most recently handled last. */
+  private noteSeq(sessionID: string, seq: number): void {
+    this.lastSeq.delete(sessionID);
+    if (this.lastSeq.size >= MAX_SESSIONS)
+      this.lastSeq.delete(this.lastSeq.keys().next().value as string);
+    this.lastSeq.set(sessionID, seq);
   }
 
   private subscribe(place: Place): void {
@@ -280,10 +327,13 @@ export class Capture {
         if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value as string);
         sessions.set(sessionID, locationKey(location));
       }
+      if (typeof sessionID === 'string') this.resolveUnheard(sessionID, event);
       const turn = this.turns.handle(
         event,
         location !== undefined && this.sinceStartup?.has(locationKey(location)),
       );
+      if (typeof sessionID === 'string' && event.durable)
+        this.noteSeq(sessionID, event.durable.seq);
       const open = typeof sessionID === 'string' ? this.turns.openTurn(sessionID) : undefined;
       if (ownRun && location && open) this.noteDirectory(open, locationKey(location));
       if (turn) this.complete(turn);
