@@ -152,6 +152,18 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     toolsByStep.set(tool.stepId, list);
   }
 
+  const resultOf = (t: ToolCall): { tool: string; output?: string; error?: string } => ({
+    tool: t.name ?? 'unknown',
+    // A failed tool gives the model its error message instead of an output.
+    ...(t.error ? { error: t.error.message || t.error.type } : { output: t.output }),
+  });
+  // OpenCode 1 runs a command's subagent without a model call that asks for it, so its tool hangs
+  // under the root; the model call after it received its result like any other tool result.
+  const orphans = [...turn.tools.values()]
+    .filter((tool) => !turn.steps.has(tool.stepId))
+    .sort((a, b) => a.startedAt - b.startedAt);
+  let orphanAt = 0;
+
   const drafts: Draft[] = [];
   let lastText: string | undefined;
   let previousResults: Array<{ tool: string; output?: string; error?: string }> | undefined;
@@ -162,29 +174,25 @@ export function buildSpans(turn: Turn, info: SpanContextInfo): ReadableSpan[] {
     const text = stepText(step);
     if (text) lastText = text;
     const stepSpanId = spanIdFor(`${turn.sessionID}:step:${step.id}`);
+    // The subagent results this call is the first to receive, in the order they ran.
+    const received: Array<{ tool: string; output?: string; error?: string }> = [
+      ...(previousResults ?? []),
+    ];
+    while (orphanAt < orphans.length && orphans[orphanAt]!.startedAt < step.startedAt)
+      received.push(resultOf(orphans[orphanAt++]!));
+    const results = received.length > 0 ? received : undefined;
     // What this call received that the one before it did not: the tool results of the step
-    // before, and the prompts delivered since then.
+    // before (and of a command's subagent), and the prompts delivered since then.
     const prompt = joinPrompts(step.prompts);
     const input =
-      previousResults && prompt !== undefined
-        ? { tool_results: previousResults, prompt }
-        : (previousResults ?? prompt);
+      results && prompt !== undefined ? { tool_results: results, prompt } : (results ?? prompt);
     drafts.push(llmDraft(step, stepSpanId, rootId, input, text));
 
     const tools = (toolsByStep.get(step.id) ?? []).sort((a, b) => a.startedAt - b.startedAt);
     for (const tool of tools) drafts.push(toolDraft(tool, stepSpanId, terminal.at));
-    previousResults =
-      tools.length > 0
-        ? tools.map((t) => ({
-            tool: t.name ?? 'unknown',
-            // A failed tool gives the model its error message instead of an output.
-            ...(t.error ? { error: t.error.message || t.error.type } : { output: t.output }),
-          }))
-        : undefined;
+    previousResults = tools.length > 0 ? tools.map(resultOf) : undefined;
   }
-  // OpenCode 1 runs a command's subagent without a model call that asks for it.
-  for (const tool of turn.tools.values())
-    if (!turn.steps.has(tool.stepId)) drafts.push(toolDraft(tool, rootId, terminal.at));
+  for (const tool of orphans) drafts.push(toolDraft(tool, rootId, terminal.at));
 
   function llmDraft(
     step: Step,

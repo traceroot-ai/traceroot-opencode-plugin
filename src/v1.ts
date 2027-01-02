@@ -25,6 +25,9 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
+/** A prompt waiting to be passed on. A subtask command's prompt is marked: its subagent received it, not a model call. */
+type Prompt = { text: string; subtask?: boolean };
+
 /** One assistant message. It is a model call once OpenCode opens a step in it. */
 type Call = {
   id: string;
@@ -37,7 +40,7 @@ type Call = {
   texts: Map<string, number>;
   tools: Map<string, 'called' | 'ended'>;
   /** Prompts that came after OpenCode sent this call's request, by part id. The call after it receives them. */
-  later?: Map<string, string>;
+  later?: Map<string, Prompt>;
 };
 
 /** From "busy" until the session is idle for good. */
@@ -60,7 +63,7 @@ type Session = {
   run?: Run;
   users: Set<string>;
   /** Prompts that no turn has taken up yet, by part id. */
-  waiting: Map<string, string>;
+  waiting: Map<string, Prompt>;
 };
 
 const MAX_SESSIONS = 512;
@@ -198,15 +201,18 @@ export class V1Translator {
     if (!run || run.published) return;
     run.published = true;
     emit('session.execution.started', run.startedAt, {}, run.id);
-    for (const [id, text] of s.waiting) this.deliver(run, id, text, emit);
+    for (const [id, prompt] of s.waiting) this.deliver(run, id, prompt, emit);
     s.waiting.clear();
   }
 
-  private deliver(run: Run, inboxID: string, text: string, emit: Emit): void {
+  private deliver(run: Run, inboxID: string, prompt: Prompt, emit: Emit): void {
     // After a context overflow, OpenCode compacts the session and repeats the prompt.
-    if (run.last?.info.summary && run.prompts.has(text)) return;
-    run.prompts.add(text);
-    emit('session.inbox.enqueued', this.now(), { inboxID, item: { payload: { text } } });
+    if (run.last?.info.summary && run.prompts.has(prompt.text)) return;
+    run.prompts.add(prompt.text);
+    emit('session.inbox.enqueued', this.now(), {
+      inboxID,
+      item: { payload: { text: prompt.text, ...(prompt.subtask ? { subtask: true } : {}) } },
+    });
     emit('session.inbox.delivered', this.now(), { inboxID });
   }
 
@@ -274,22 +280,23 @@ export class V1Translator {
     if (!id || text === undefined) return;
     // OpenCode sent this call's request before the prompt came, but its step opens only when the
     // model starts answering. The prompt waits for that step, so that it goes to the next call.
+    const prompt: Prompt = { text, subtask: part.type === 'subtask' || undefined };
     const call = s.run?.last;
     if (call && !call.opened && !call.ended && !s.run!.idle) {
-      (call.later ??= new Map()).set(id, text);
+      (call.later ??= new Map()).set(id, prompt);
       return;
     }
-    if (s.run?.published && !s.run.idle) return this.deliver(s.run, id, text, emit);
-    s.waiting.set(id, text);
+    if (s.run?.published && !s.run.idle) return this.deliver(s.run, id, prompt, emit);
+    s.waiting.set(id, prompt);
     if (s.waiting.size > MAX_USERS) s.waiting.delete(s.waiting.keys().next().value as string);
   }
 
   /** Passes on the prompts that waited for a call's step, or keeps them for the next turn. */
   private release(s: Session, call: Call, emit: Emit): void {
     const { run } = s;
-    for (const [id, text] of call.later ?? [])
-      if (run?.published && !run.idle) this.deliver(run, id, text, emit);
-      else s.waiting.set(id, text);
+    for (const [id, prompt] of call.later ?? [])
+      if (run?.published && !run.idle) this.deliver(run, id, prompt, emit);
+      else s.waiting.set(id, prompt);
     call.later = undefined;
   }
 

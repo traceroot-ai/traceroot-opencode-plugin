@@ -174,6 +174,32 @@ describe('buildSpans', () => {
     expect(hidden!.attributes['traceroot.span.input']).toBeUndefined();
   });
 
+  it("shows a command subagent's result as the input of the model call after it", () => {
+    // OpenCode 1 runs a command's subagent without a model call that asks for it: its tool hangs
+    // under the root, and the model call after it received its result, not a step's tool results.
+    const e = new Events('ses_sub');
+    const t = turnOf([
+      e.started(),
+      e.toolInput('a1', 'c', 'task'),
+      e.toolCalled('a1', 'c', { prompt: 'review' }),
+      e.toolSuccess('a1', 'c', 'fine'),
+      e.stepStarted('a2'),
+      e.text('a2', 'ok'),
+      e.stepEnded('a2'),
+      e.succeeded(),
+    ]);
+    const s = buildSpans(t, { settings: on, hostVersion: '1.19.6' });
+    const [call] = byType(s, 'LLM');
+    expect(JSON.parse(String(call!.attributes['traceroot.span.input']))).toEqual([
+      { tool: 'task', output: 'fine' },
+    ]);
+    const [tool] = byType(s, 'TOOL');
+    expect(tool!.parentSpanContext!.spanId).toBe(s[0]!.spanContext().spanId);
+    const quiet = buildSpans(t, { settings: off, hostVersion: '1.19.6' });
+    expect(byType(quiet, 'LLM')[0]!.attributes['traceroot.span.input']).toBeUndefined();
+    expect(byType(quiet, 'TOOL')).toHaveLength(1);
+  });
+
   it('says whether the model provider ran a tool', () => {
     expect(meta(byType(spans, 'TOOL')[0]!)).toEqual({ provider_executed: true });
   });

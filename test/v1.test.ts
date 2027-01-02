@@ -332,6 +332,37 @@ describe('OpenCode 1', () => {
     ]);
     expect(attr(turns[0]![0]!, 'input')).toBe('review');
     expect(turns[0]![2]!.parentSpanContext?.spanId).toBe(turns[0]![0]!.spanContext().spanId);
+    // The model call after the subagent received its result, not the command's prompt.
+    expect(JSON.parse(String(attr(turns[0]![1]!, 'input')))).toEqual([
+      { tool: 'task', output: 'fine' },
+    ]);
+  });
+
+  it('shows no prompt or result on the call after a subagent when content is off', async () => {
+    const { turns, open } = host();
+    const e = new V1Events();
+    const task = (state: Record<string, unknown>) =>
+      e.part('a1', {
+        type: 'tool',
+        tool: 'task',
+        callID: 'c',
+        state: { input: { prompt: 'review' }, time: { start: 1, end: 2 }, ...state },
+      });
+    await open(DIR, { captureContent: false }).play([
+      e.prompt('u1', 'ignored')[0]!,
+      e.part('u1', { type: 'subtask', prompt: 'review', agent: 'general' }),
+      e.busy(),
+      e.call('a1'),
+      task({ status: 'running' }),
+      e.done('a1', { finish: 'tool-calls' }),
+      task({ status: 'completed', output: 'fine' }),
+      e.busy(),
+      ...e.step('a2'),
+      e.done('a2'),
+      ...e.idle(),
+    ]);
+    expect(kinds(turns[0]!)).toEqual(['AGENT OpenCode Turn', 'LLM m', 'TOOL task']);
+    for (const span of turns[0]!) expect(attr(span, 'input')).toBeUndefined();
   });
 
   it('reports a failure although OpenCode exits before it has completed the call', async () => {
