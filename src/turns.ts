@@ -338,12 +338,12 @@ export class TurnAssembler {
     return turns;
   }
 
-  /** Forgets every execution in progress, when their ends may have been missed. */
-  forgetOpenTurns(): void {
-    for (const s of this.sessions.values()) {
-      s.open = undefined;
-      s.toolNames.clear();
-    }
+  /** Forgets the execution in progress in one session, when its end may have been missed. */
+  forgetOpenTurn(sessionID: string): void {
+    const s = this.sessions.get(sessionID);
+    if (!s) return;
+    s.open = undefined;
+    s.toolNames.clear();
   }
 
   private open(s: SessionState, sessionID: string, key: string, startedAt: number): Turn {
